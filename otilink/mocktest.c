@@ -435,8 +435,12 @@ int main(void)
                   ping_seen, ping_ok);
         }
 
-        /* 11.6 帧读慢：独立退避（只推迟帧读，不影响 HID/消息泵），数据不丢 */
-        lc.frame_read_delay_ms = 20;
+        /* 11.6 帧读慢：独立退避（只推迟帧读，不影响 HID/消息泵），数据不丢。
+           注意：生产侧帧读慢阈值自 2026-11-06 起**固定 >150ms**（otitrans.c：
+           "实测帧读正常 2~3ms；只有 >150ms 的极端读才值得退避"），不再走可调的
+           写侧阈值。旧测试注入 20ms 期望被计数 → 永远 read_slow=0（--local 红）。
+           这里注入 170ms（刚过阈值）+ 放宽容错时间，才真正覆盖退避逻辑。 */
+        lc.frame_read_delay_ms = 170;
         static uint8_t tmsg[64];
         memset(tmsg, 0x33, sizeof(tmsg));
         oti_tr_send(td, tmsg, sizeof(tmsg));
@@ -444,11 +448,11 @@ int main(void)
         static uint8_t rb2[OTI_BODY_MAX];
         size_t rl2 = 0;
         long r0t = ms_now();
-        int rrc2 = oti_tr_recv(tc, rb2, &rl2, 200);
+        int rrc2 = oti_tr_recv(tc, rb2, &rl2, 400);
         long rdt2 = ms_now() - r0t;
-        CHECK(rrc2 == 0 && rl2 == sizeof(tmsg) && rdt2 >= 15,
+        CHECK(rrc2 == 0 && rl2 == sizeof(tmsg) && rdt2 >= 150,
               "慢帧读仍能取回数据（rc=%d len=%zu，%ldms）", rrc2, rl2, rdt2);
-        CHECK(oti_tr_cable_read_slow_count(tc) == 1 && oti_tr_cable_frame_read_max_ms(tc) >= 10,
+        CHECK(oti_tr_cable_read_slow_count(tc) == 1 && oti_tr_cable_frame_read_max_ms(tc) >= 150,
               "帧读慢被计数（read_slow=%lu max=%ldms）",
               oti_tr_cable_read_slow_count(tc), oti_tr_cable_frame_read_max_ms(tc));
 

@@ -5275,3 +5275,100 @@ otihid_mouse_packets(m->buttons, m->dx, m->dy, m->wheel, pk, 8) → 立即 otili
   先解掉"移动期间消息泵饿死 → 回不来"；该文件随后被团队最终代码覆盖。
 * 回滚：`git checkout --` 对应文件 + `gate.sh --deploy-kylin` + 重启；Windows 侧
   `cd re/windows && ./deploy.sh --restart` 回到备份的 otiagent.ps1。
+
+---
+
+## 77 第 62 轮：现场「鼠标移动不到 Windows」= `otikm` 死了（大文件 DONE 帧文件名越界 → SIGABRT）（2026-11-10）
+
+### 77.1 现场现象与第一层定位
+
+用户报障：**「鼠标移动不到 windows 了」**。拓扑 B（键鼠插麒麟，`Logitech G304` + `SIGMACHIP 键盘`，
+otikm 是主控、Windows 侧零键鼠软件）——指针只在麒麟本机动，推到左边缘毫无反应。
+
+* `km.log`（Windows 侧键鼠代理日志）最后一行停在 **2026-09-21** → 拓扑 B 本来就不该有 `otiagent2`，
+  但这也说明 **Windows 侧没有任何人在接力**；`clip.log` 仍在写（剪贴板代理活着）。
+* 麒麟 `pgrep -x otikm` = **0** —— **otikm 根本没在跑**，所以没有转发者。这就是第一层真因。
+
+### 77.2 第二层：`otikm` 为什么死的 —— SIGABRT 栈回到源码
+
+* `coredumpctl list`：`Tue 2026-11-10 15:38:47  4523 1000 1000 6 /home/kylin/otilink/otikm`（sig=6 = ABRT）。
+* `journalctl`：`audit: ANOM_ABEND … comm="otikm" exe="/home/kylin/otilink/otikm" sig=6` +
+  `Process 4523 (otikm) dumped core`。
+* `coredumpctl info 4523` 栈：`raise → abort → __fortify_fail → __chk_fail → otikm+0x1aa96`
+  —— glibc **`_FORTIFY_SOURCE`** 抓到的**缓冲区越界**（是防呆 abort，不是内存踩坏）。
+* `objdump -d ~/otilink/otikm` 在 `0x1aa81`：
+  `mov $0x24,%ecx`（destlen=36）/ `lea 0x3c(%rsp),%rdi`（栈上 dest）/ `call __memcpy_chk@plt`，
+  下一跳 `jmp oti_xfer_tx_poll+0xa45` → 定位到源码 `otixfer.c` 的 **`tx_send_done()`**：
+  ```c
+  uint8_t b[64];                          /* 帧头 28 字节，只剩 64-28 = 36 字节给文件名 */
+  size_t nl = strlen(t->name);            /* t->name 是 char[256]，最长 255 字节 */
+  ...
+  memcpy(b + 28, t->name, nl);            /* 文件名 > 36 字节 UTF-8 即越界 */
+  ```
+  `__memcpy_chk(dest=b+28, src=name, len=nl, destlen=36)` 在 `nl > 36` 时直接 `__chk_fail()` → **SIGABRT**。
+  `tx_poll()` 里"每 5s 重发 DONE"那段是**同一段复制代码**，同样越界。
+* 现场文件名：`内蒙古电力（集团）有限公司储能业务一体化.docx` = **65 字节 UTF-8 > 36** → 必然触发。
+* 时间线完全吻合：otikm 日志最后一行是
+  `[25671.632] 发送 内蒙古电力（集团）有限公司储能业务一体化.docx：496/505 片（98.2%）`，
+  即**最后一片刚发完、准备发 DONE 帧的瞬间** aborted（15:38:46）——所以日志里连 DONE/崩溃提示都没有。
+* 交叉证据（Windows 侧）：崩溃后 `clip.log` 里线缆泵每 ~22 秒重启一次
+  （`线缆泵: 重启（发送队列 22015ms 未排空（idleRx=22015ms））`、`CABLEPUMP thread exit/start` 反复出现）
+  = 对端已无人读设备；剪贴板代理活着但控制/数据都过不去。
+
+**影响面**：只要「麒麟 → Windows」传 **>8MB**（走分片流式）**且文件名 UTF-8 >36 字节**（≈13 个汉字）就必崩；
+反向 W→K 不受影响（Windows 侧 DONE 用的是动态 `44+256+PART_MAX` 字节数组）。崩溃后**没有任何东西会重启 otikm**
+→ 指针永远只能在麒麟本机动，用户看到的就是"鼠标移动不到 Windows"。
+
+### 77.3 修复
+
+1. `otilink/otixfer.c`：新增 `#define OTI_XFER_DONE_BUF (28 + 256)`，`tx_send_done()` 与
+   `tx_poll()` 里 5s 重发 DONE 两处的 `uint8_t b[64]` → `uint8_t b[OTI_XFER_DONE_BUF]`。
+   DONE 帧线上格式不变（`name_len` 本来就是变长，接收端按长度解析）。
+2. 顺带硬化（`otilink/otikm.c` PART 接收分支）：`oti_xfer_rx_part(..., name, cn, ...)`
+   传**本地缓冲实际长度 `cn`** 而不是线上的 `nl` —— 对端文件名 >256 字节时 `sanitize_name()`
+   会按 `name_len` 读到 `name[256]` 之外（越界读，不崩但脏）。
+3. 回归（`otilink/xferreg.sh` 新增 ②b，脚本已被 gate 注册，无需新档）：
+   12MB 随机内容 + **34 字符中文名**（约 94 字节 UTF-8）麒麟→Windows，
+   判据 = ① Windows 侧 md5 一致；② **传输后麒麟 `pgrep -x otikm` 仍存活（无 SIGABRT）**。
+   修复前这一条必 FAIL（otikm abort），修复后 PASS。
+
+### 77.4 验证证据（2026-11-10 16:17–16:2x）
+
+* `gate.sh --static`：**PASS=86 FAIL=0**；`./coretest` 80/80；`./selftest_proto` 全过。
+* `gate.sh --deploy-kylin`：同步 64 文件 + 麒麟 `make otikm` 通过 + **KySec 标签重打**（14 个二进制）。
+* 重启后构建指纹：`strings ~/otilink/otikm | grep src=` → **`src=c8ff66b53f2d`**（= 含本轮 otixfer/otikm 修复的源码指纹；
+  之后只改过**不参与 otikm 链接**的 `mocktest.c`，所以当前全量源码 sha 是 `9d7a6376811c`，otikm 不需要重编）。
+* 启动日志：`角色引导(auto): 主控端 master`、`抓取设备 … Logitech G304 + SIGMACHIP 键盘`、
+  `传输就绪: cable:/dev/sg2(auto,已应答)`、`HID 直发模式` → `pgrep -x otikm` = **1**。
+* `gate.sh --hw-xfer`（64MB）：**PASS=14 FAIL=0**（原 12 项 + 新增 2 项）。长名实测原文：
+  ```
+  [28282.702] 开始发送大文件 内蒙古电力（集团）有限公司储能业务一体化项目验收报告第二版.docx（12000000 字节 / 188 片…）
+  [28287.277] … 全部 188 片已发出，等待对端校验（crc=61a67201，最长 120s）…
+  [28289.005] ✔ 内蒙古电力（集团）有限公司储能业务一体化项目验收报告第二版.docx 传送完成（12000000 字节，6.4 秒，1.8 MB/s）
+  ```
+  Windows 侧 md5 一致；随后 `pgrep -x otikm` 仍为 1。
+* 交接链路顺带复验：日志出现 `回程判据：对端光标 (4479,940) 已在入口边 … → 回程令牌 F24 已发（消息泵线程，rc=0）`
+  + `屏幕已解锁（撞边切换恢复正常）`。
+
+### 77.5 观察 / 欠账（未做，别当成已修）
+
+1. **没有进程监管**：otikm 崩溃后无人自动重启，17 分钟里用户只能看到"鼠标过不去"。
+   加自动重启会与急救流程 `pkill -9 -x otikm`（L8 里"拿不回就杀掉释放独占"）**直接冲突**，
+   需要先设计"停止标志/监管开关"，本轮不做；`coredumpctl list` 可作为事后判据。
+2. **锁屏探测误报**：本轮重启后日志报 `屏幕已锁定/屏保`，但实测 `_NET_ACTIVE_WINDOW = 0x0`、
+   `loginctl LockedHint=no`、`xset` 屏保 timeout=0 —— 只是**没有活动窗口**被判成锁屏。
+   当前 `a->screen_locked` 只被写日志（注释里"捕获线程看到 SWITCH_TO_REMOTE 会拒绝"**并未实现**），
+   所以对功能无影响，但**文档与代码不一致**，下一轮要么补实现、要么改注释。
+3. 用户原来那个 32MB `内蒙古电力…docx` 传输已中止（Windows 侧 `.part` 会在 180s 无新片后清掉），
+   需要**重新复制一次**再发。
+
+### 77.6 顺带：`--local` 的 mocktest 长期红的真因（与本轮崩溃无关，但挡门禁）
+
+跑 `gate.sh --local` 时 `cable 传输路径（软件仿真）` 有 **3 项 FAIL**，`git worktree add HEAD` 用**未改动的 HEAD**
+单独编译也一样 → **不是本轮改出来的**，是 2026-11-06 的遗留：
+`otitrans.c` 的帧读慢阈值当天被改成**固定 `rdt > 150`ms**（源码注释：实测正常 2~3ms，只有 >150ms 才值得退避），
+而 `mocktest.c` 11.6 仍注入 `frame_read_delay_ms = 20` 并断言 `read_slow_count == 1` —— 20ms 永远不达标
+（`read_slow=0 max=20ms`），后续两条（窗口内不读 / 窗口后取回）也跟着级联失败。
+**修法（只改测试，不动产品代码）**：11.6 注入 **170ms**（刚过阈值）+ 首条 `oti_tr_recv` 超时 200→400ms，
+断言 `max >= 150`；连跑 3 次全绿。复跑 `gate.sh --static --local` →
+**PASS=10 FAIL=0 KNOWN=1**（`tcptest` 是已登记的 KNOWN）。

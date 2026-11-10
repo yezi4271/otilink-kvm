@@ -215,9 +215,15 @@ static int tx_send_part(struct oti_xfer_tx *t, uint32_t idx)
     return t->ops->send_clip(t->ops->user, OTI_CLIP_FMT_PART, t->fid, b, blen);
 }
 
+/* DONE 帧 = 28 字节头 + 文件名（t->name 最多 255 字节 + NUL）。
+   曾经写成 b[64]：文件名 UTF-8 超过 36 字节时 memcpy(b+28, name, nl) 越界，
+   麒麟的 _FORTIFY_SOURCE 用 __memcpy_chk 直接 abort（真机事故 2026-11-10：
+   32MB 中文名 docx 传到 98.2% 时 otikm SIGABRT，鼠标再也去不了 Windows）。 */
+#define OTI_XFER_DONE_BUF (28 + 256)
+
 static void tx_send_done(struct oti_xfer_tx *t)
 {
-    uint8_t b[64];
+    uint8_t b[OTI_XFER_DONE_BUF];
     size_t nl = strlen(t->name);
     w16(b + 0, OTI_XFER_DONE);
     w16(b + 2, 0);
@@ -407,7 +413,7 @@ int oti_xfer_tx_poll(struct oti_xfer_tx *t)
         /* DONE 帧同样是单帧，丢了收端就永远不裁决 → 每 5s 重发（幂等） */
         if (now >= t->verdict_resend_ms) {
             t->verdict_resend_ms = now + 5000;
-            uint8_t b[64];
+            uint8_t b[OTI_XFER_DONE_BUF];
             size_t nl = strlen(t->name);
             w16(b + 0, OTI_XFER_DONE);
             w16(b + 2, 0);

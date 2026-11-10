@@ -2395,7 +2395,10 @@ static void *rx_thread(void *arg)
                             name[cn] = 0;
                             uint32_t dl2 = xrd32(data + 20 + nl);
                             if (20u + nl + 4u + dl2 <= dlen)
-                                oti_xfer_rx_part(&a->xfer_rx, ch.fid, idx, nparts, total, name, nl,
+                                /* 传 cn（本地缓冲里真正有效的字节数）而不是线上的 nl：
+                                   对端文件名可能长于 256 字节，sanitize_name 会按 name_len
+                                   读到 name[] 之外（越界读）。此处 name 已按 cn 截断。 */
+                                oti_xfer_rx_part(&a->xfer_rx, ch.fid, idx, nparts, total, name, cn,
                                                  data + 20 + nl + 4, dl2);
                         }
                     }

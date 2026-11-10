@@ -1101,6 +1101,7 @@ powershell.exe -NoProfile -Command 'Get-Content C:\Users\Public\km.log  -Tail 20
 | | ③ 厂商 XML 通知抢发送授权 | 麒麟日志 `已通知厂商端交还控制权` 每 1.5 秒刷屏 | `NOTES §49` |
 | | ④ 2 秒内连续两次复制（已知限制，只救一条） | 复现节奏对得上 | `NOTES §42` |
 | | ⑤ `xclip` 读进程卡死（`popen` 无超时，遇到不响应的选区所有者） | `ps --ppid $(pgrep -x otikm)` 里有活很久的 `xclip … -o`；**日志里连 `CLIP 发送` 都没有** | `NOTES §72` |
+| **「鼠标在麒麟能动，但推不到 Windows」**（拓扑 B） | ① **otikm 崩了/没起**（没有转发者，最常见）；② 抓取集合里没有鼠标 / 角色不是 master | `pgrep -x otikm`（**=0 即中**）；`coredumpctl list \| tail -3` 看信号；日志最后一行是不是停在某个大文件 `…/505 片（98.2%）`（= 发 DONE 帧时崩，见 `NOTES §77`） | `NOTES §77`、`AGENTS §8` 急救表 |
 | **「拔插后失效 / otikm 崩」** | keepalive 裸指针 use-after-free（已修）+ 抓取自愈缺失（已修） | `gate.sh --replug`（USB unbind/bind 模拟拔插 N 轮） | `NOTES §52/§53/§54/§55` |
 | **「线缆冒出个假光盘 / 机器被拖卡」** | 假光盘 LUN 读不出来 → usb-storage 卡 D 态 | `gate.sh --pre` 的「线缆 MSC 在位」检查；**不要解绑 usb-storage 接口** | `NOTES §62`、`§10.4` |
 | **「两侧都没反应」** | 线缆会话彻底死 | 拔插对拷线重置会话 → 重启两端 | `AGENTS §8` 急救表 |

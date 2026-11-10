@@ -154,7 +154,7 @@ ssh kylin@<麒麟IP> 'pkill -x otikm; sleep 3; pgrep -x otikm >/dev/null && pkil
 | SOS 救援误触发（「蓝屏 / 键盘输入不了」，VT 被切 tty5、`console_lock` 死锁） | `--static` + `--hw-sos` | `sosreg` FAIL=0：注入左 Meta+H 后守卫确认（feedback +1、timeout 不增）、活动 VT 不变、X 键盘仍挂 master |
 | 线缆拔插自愈（拔插后 otikm 不崩 + 自发现重开） | `--static` + `--deploy-kylin` + `--replug` | `replugreg` FAIL=0（N 轮拔插后 otikm 存活、传输重新就绪、无 segfault） |
 | 剪贴板（任一格式） | `--static` + `--hw-clip` | `clipreg` PASS=17 FAIL=0 |
-| 大文件 / 分片 / 位图重传 | `--static` + `--local` + `--hw-xfer` | `xferlocal` 通过；`xferreg` PASS=12 FAIL=0 |
+| 大文件 / 分片 / 位图重传 | `--static` + `--local` + `--hw-xfer` | `xferlocal` 通过；`xferreg` PASS=14 FAIL=0（含长中文文件名回归） |
 | 跨链路（协议 / 拓扑 / 厂商相关 / 收尾交付） | `--full` | 全档 FAIL=0 |
 | 部署到新机器 / 复现故障 / 动厂商程序 | 先 `--pre` | `envcheck` FAIL=0（WARN 需逐条解释） |
 | 绿色包 / 可移植二进制 / 打包脚本（`re/portable/**`） | `--static` + `--portable`（**产物不入库**：先跑 `re/portable/build.sh`，否则该档会明确报「没有产物目录」；改到 otikm 时按上面各行选真机档） | 产物源码指纹与当前源码一致、GLIBC 需求 ≤ 声明基线、依赖只有 glibc、包内清单齐全、Windows 脚本过 PowerShell 真解析 |
@@ -187,7 +187,7 @@ ssh kylin@<麒麟IP> 'pkill -x otikm; sleep 3; pgrep -x otikm >/dev/null && pkil
 | 工具 | 侧 | 用途 |
 |---|---|---|
 | `otilink/clipreg.sh` | 双向 | 剪贴板真机回归（文本/大文本/图片/文件 × 双向，17 项，不动光标） |
-| `otilink/xferreg.sh [N]` | 双向 | 大文件真机回归（缺省 64MB，12 项） |
+| `otilink/xferreg.sh [N]` | 双向 | 大文件真机回归（缺省 64MB，14 项；含"长中文文件名麒麟→Windows"的 SIGABRT 回归 ②b） |
 | `otilink/hwtest.sh` | 双向 | 键鼠真机回归（12 项，**会动真实光标**；**只覆盖拓扑 A**） |
 | `otilink/kmbret.sh` | 麒麟主控 | **拓扑 B 回程手势**真机回归（22 项 = 20 硬断言 + 2 WARN）：`--sim-input` 合成手势经真实线缆 → 小步（2px/次）外推必须回程、落点同步、入口边 park、by-id 抓取、抑制缓冲补发；Windows 侧「真收到 Ctrl/C」受 §61.2 固件丢包影响**只 warn**；会短暂停/恢复麒麟 otikm（`gate.sh --hw-kmb`） |
 | `otilink/hidlat.sh [秒数] [ms]` | 麒麟主控 | **键鼠卡顿**回归（20 项左右）：与 otikm **并发**量 HID 写间隔，>200ms 即 FAIL（`gate.sh --hw-lat`）—— 真机案例：保活 dummy 帧 64KB 单次堵设备 ~1.3s |
@@ -249,6 +249,7 @@ ssh kylin@<麒麟IP> 'pkill -x otikm; sleep 3; pgrep -x otikm >/dev/null && pkil
 |---|---|
 | 指针卡在麒麟 | Windows 键盘 **`Ctrl+Alt+→`**（强制回 LOCAL）；或 `cd re/windows && ./deploy.sh --restart-km` |
 | 键盘在麒麟侧（拓扑 B，**无热键**） | 把鼠标往**右**推回麒麟（回程手势）；拿不回就 `pkill -x otikm`（立即释放独占） |
+| 鼠标在麒麟能动、但**推不到 Windows**（拓扑 B） | 先 `pgrep -x otikm`：**=0 说明 otikm 崩了/没起**（没有转发者）→ 查 `coredumpctl list` / `journalctl` 找信号，再按 §4.1 重启（2026-11-10 的 SIGABRT 事故见 `NOTES §77`） |
 | 完全没反应 / 两侧都不动 | **拔插对拷线**（重置线缆会话）→ 然后 `./deploy.sh --restart-km` + 重启麒麟 `otikm` |
 | 怀疑厂商在抢 | `cmd.exe /c "cscript //B //NoLogo C:\\Users\\Public\\vendor-off.vbs"`（UAC 一次） |
 
@@ -268,6 +269,7 @@ ssh kylin@<麒麟IP> 'pkill -x otikm; sleep 3; pgrep -x otikm >/dev/null && pkil
 | WSL 里 `Start-Process` 会继承句柄导致挂死 | 用 `cscript` + `.vbs`（`WScript.Shell.Run` 完全脱离） |
 | 麒麟 `python3` 受 KySec 限制 / 本地二进制读不了 `~/文档` | 重编译后打 KySec 标签（L6） |
 | 大文件分片：整文件 CRC 必须**预先算** | 增量算会被重传片重复计入（历史 bug） |
+| **固定小缓冲装变长文件名 → `__memcpy_chk` abort**：`otixfer.c` 的 DONE 帧曾是 `uint8_t b[64]`（头 28B，只余 36B），文件名 UTF-8 >36B（≈13 汉字）时 `memcpy(b+28, name, nl)` 越界，麒麟 `_FORTIFY_SOURCE` **SIGABRT 整个 otikm**（2026-11-10 现场："鼠标移动不到 Windows"） | 帧缓冲必须按**最大文件名**开（`OTI_XFER_DONE_BUF = 28+256`）；变长字段一律 `snprintf`/带容量，回归 `xferreg.sh` ②b（长中文名 12MB） |
 | 发送失败空转 100% CPU | 退避（20ms）+ 连续失败阈值（20/200） |
 | 剪贴板突发 <2s 会丢一条 | 已知限制：ACK+重发只能救"未被覆盖"的那条 |
 | 拔插后 `eventN` 会被重新分配（键盘的 event7 可能变成 "System Control" 接口） | 抓取必须用 **by-id 稳定路径**（`oti_input_stable_path()`）；重开要**校验能力位**（`oti_capture.kind`），不符就按类别重新发现（L 见 `NOTES §60`） |
