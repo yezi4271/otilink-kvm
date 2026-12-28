@@ -769,11 +769,16 @@ pkill -x otikm; sleep 3; pgrep -x otikm >/dev/null && pkill -9 -x otikm; sleep 1
 4. 主控侧（**键鼠插在这一侧**，例如拓扑 B 的麒麟）：在对端屏幕上**继续往外推**（§15.14）。
    要点：推出去多少、就得推回来多少，再多推一点 —— 回程判据累计的是**未缩放的位移**，
    所以小步慢推（每个事件 1~3 个计数）照样会触发；另外落点会同步真实光标（不会停在边上）。
-   **2026-11-03 起（第 58 轮）**：回程判据优先用 Windows 代理回传的**真实光标位置**
-   （`OTI_MSG_CURSOR`）：必须等回传确认光标在入口边、再外推 8 计数才回程；回传不在边时
-   **不会**按计数提前回（修掉 Windows 指针加速导致的"净计数 +100、光标还差 1068px"）。
-   所以 Windows 剪贴板代理必须跑着（`cd re/windows && ./deploy.sh --restart`）；没跑/回传过期时
-   自动退回旧的计数判据。日志证据：`回程判据：对端光标 (x,y) 已在入口边` / `未到入口边`。
+   **2026-11-03 起（第 58 轮）、2026-11-18 校正（第 63 轮）**：回程判据优先用 Windows 代理回传的
+   **真实光标位置**（`OTI_MSG_CURSOR`）：必须等回传确认光标在入口边（TTL **300ms**）、
+   再外推 **16 个 HID 计数**（`OTI_REM_CURSOR_PUSH`）才回程；回传不在边时**不会**按计数提前回
+   （修掉 Windows 指针加速导致的"净计数 +100、光标还差 1068px"）。
+   ⚠️ **没有"退回旧计数判据"这回事**（第 61 轮已删除，`coretest 1g` 钉死）：一旦对端发过 CURSOR
+   （`cursor_ever=1`），遥测过期/缺失 → 回程**永远不触发**，而且连 `回程判据` 诊断都不打印
+   （`prog` 恒 0，日志表现为"停在 `HID 模式：指针交给对端` 后彻底静默"）。
+   **所以拓扑 B 下 Windows 剪贴板代理是回程的必要条件**：`cd re/windows && ./deploy.sh --restart`
+   （2026-11-18 现场：代理崩溃 → 指针卡在 Windows 25 分钟，见 `NOTES §78` / 本文 §24）。
+   日志证据：`回程判据：对端光标 (x,y) 已在入口边（Nms 前回传；已外推 n/16；…）` / `…未到入口边`。
    锁屏看护也改为**不抢控制权**：锁屏时不会把你从 Windows 拉回麒麟；要解锁就照常回程到麒麟。
    注意：锁屏期间仍会**拒绝再交出去**（保护密码框），先解锁再切 Windows。
    仍回不来时：在**有键盘的那侧**把鼠标推向**回程边**（回程手势）；或 `pkill -x otikm` 立即释放独占，
@@ -1088,11 +1093,15 @@ powershell.exe -NoProfile -Command 'Get-Content C:\Users\Public\km.log  -Tail 20
 | | ④ 拔插后 `eventN` 变号，抓取 fd 失效 | 麒麟日志 `输入抓取…报错 revents=` / `输入抓取重开失败` | `NOTES §54/§55` |
 | | ⑤ 对端光标真实位置与「入口边=0 位移」模型不一致 | 缺 `对端光标已停在入口边`；回程要"推很久" | `NOTES §60.3` |
 | | ⑥ 看门狗把控制权交还了（链路坏） | 日志 `看门狗` / `reopen_transport` / `写侧链路故障` | `§15.13.7` |
+| | ⑦ **拓扑 B 专属：对端剪贴板代理崩溃 → CURSOR 遥测断 → 回程判据恒假**（第 63 轮，会安静卡死） | ① Windows 进程表无 `otiagent.ps1`（`Get-CimInstance Win32_Process \| ? { $_.CommandLine -like '*otiagent.ps1*' }` 为空）；② `clip.log` 停更 + 事件日志 `Application Error 1000`（`0xc0000409`）；③ 麒麟日志**停在 `HID 模式：指针交给对端` 后无任何行** | `NOTES §78`、本文 `§24` |
+| **「`deploy.sh --restart` 报『代理没起来』」** | 单实例守卫把部署脚本的**轮询进程**当成第二个代理（`nativepump-24` 已修） | `clip.log` 只有 `已有一个剪贴板代理在跑（pid=…）`；`grep -a 'build nativepump' clip.log \| tail -1` 看版本 | `NOTES §78.3` |
 | **「键盘用不了／按键到不了对端」** | ① 热插拔判据只看 `>0`，新插的键盘没进抓取集合 | 日志 `抓取设备(本机键鼠)` 里有没有**你那把新键盘** | `NOTES §60.1` |
 | | ② 线缆 HID 键盘接口固件缺陷（只送得动约 6 条报表） | `kbdprobe2.ps1` 里只有 `vk=0x87`（F24），之后一片空白 | `NOTES §61.2` |
 | | ③ 接管时 6 条 F24 令牌把那点额度吃光 | 日志 `指针交给对端` 紧跟 `→ 回程令牌 F24 已发`，而随后按键全丢 | `NOTES §63.9` |
 | | ④ 修饰键抑制缓冲没放行（Ctrl 类组合被吞） | 日志有没有 `HID 补发被抑制的 N 个按键事件` | `NOTES §59.2` |
 | | ⑤ 键盘被独占但键送不出去（"死了"，本机也打不了） | 日志有 `已独占 <键盘>` 但 Windows 收不到、本机也收不到 | `NOTES §61`（根治看 §61.3） |
+| **「麒麟桌面/锁屏打字没反应，但 CapsLock 灯会亮」** | ① **X 修饰键状态残留**（只收到按下、没收抬起）→ 字母全被当 `Ctrl+X` 快捷键，密码框不产生字符 | 探针 `~/otilink/keymod-guard.py --dump`（判据：X 按着 ≠ 内核 `EVIOCGKEY` 按着）；**`run-kylin.sh` 会自动拉起看护，残留 1s 内自动松开**；急救可 `xdotool keyup ctrl alt shift super` | `NOTES §80/§81`、`gate.sh --hw-keymod` |
+| | ② 键盘被 otikm 独占（控制权在对端） | `EVIOCGRAB(0x40044590)` 探测 `event7` 返回 `EBUSY(16)`；日志 `已独占 <键盘>` | `AGENTS §8` 急救表、`NOTES §80.1` |
 | **「两机同时打字」（双重输入）** | 判据挂错通道 → 纯键盘没独占 | `grep -a "已独占\|键盘不独占" /tmp/otikm.log`：要看到 **`已独占 <你的键盘>`**；独立探针应 EBUSY(16) | `NOTES §63`、`§18.1`、`gate.sh --hw-kbdexcl` |
 | **「键鼠过几秒卡一下」** | 保活 dummy 帧（64KB）堵住单队列设备 ~1.3s | `gate.sh --hw-lat`：`MAXGAP` 必须 ≤200ms | `NOTES §61.1` |
 | **「鼠标在 Windows 移动一卡一卡，Kylin 正常」** | ① HID 直发逐事件写：1000Hz×2 轴≈2000 写/秒 > 线缆 ~1078/秒 → 捕获积压/evdev 丢事件；② 剪贴板/大帧在单队列上堵 HID（300~500ms 停顿） | 看 `/tmp/otikm.log` 是否 `HID 模式：指针交给对端`；`grep -a "CLIP 发送\|CLIP 应用远端"` 同一时段有没有大帧；`hidrate`（与 otikm 并发）的 rate/maxsend | `NOTES §75`、`§61.1` |
@@ -1101,6 +1110,8 @@ powershell.exe -NoProfile -Command 'Get-Content C:\Users\Public\km.log  -Tail 20
 | | ③ 厂商 XML 通知抢发送授权 | 麒麟日志 `已通知厂商端交还控制权` 每 1.5 秒刷屏 | `NOTES §49` |
 | | ④ 2 秒内连续两次复制（已知限制，只救一条） | 复现节奏对得上 | `NOTES §42` |
 | | ⑤ `xclip` 读进程卡死（`popen` 无超时，遇到不响应的选区所有者） | `ps --ppid $(pgrep -x otikm)` 里有活很久的 `xclip … -o`；**日志里连 `CLIP 发送` 都没有** | `NOTES §72` |
+| **「鼠标在麒麟能动，但推不到 Windows」**（拓扑 B） | ① **otikm 崩了/没起/被杀**（没有转发者，最常见）；② 抓取集合里没有鼠标 / 角色不是 master；③ 线缆/设备掉了 |
+| | ④ **Xlib 错误把进程 exit 掉**（`rk.log` 尾部 `X Error … BadWindow (X_GetProperty)`，无 core、日志无收尾行） | `grep -a "X Error" /tmp/rk.log | tail -3`；修复版可用 `~/otilink/x11probe` 自检（应打印 `OK:`） | `NOTES §82`、`gate.sh --hw-xerr` | `pgrep -x otikm`（**=0 即中**）。**再分三种**：有 core（`coredumpctl list \| grep otikm`）= 崩溃；无 core 且日志停在普通行（如一次正常回程）+ 无 OOM/journal 记录 = **被信号杀**（会话结束/人工，多半当初没用 `setsid -f nohup` 起，见 `NOTES §79`）；日志停在某个大文件 `…/505 片（98.2%）` = 发 DONE 帧时 SIGABRT（`NOTES §77`）。另查 `lsusb \| grep 0ea0` + `/dev/sg*` + `by-id` | `NOTES §77/§79`、`AGENTS §8` 急救表 |
 | **「拔插后失效 / otikm 崩」** | keepalive 裸指针 use-after-free（已修）+ 抓取自愈缺失（已修） | `gate.sh --replug`（USB unbind/bind 模拟拔插 N 轮） | `NOTES §52/§53/§54/§55` |
 | **「线缆冒出个假光盘 / 机器被拖卡」** | 假光盘 LUN 读不出来 → usb-storage 卡 D 态 | `gate.sh --pre` 的「线缆 MSC 在位」检查；**不要解绑 usb-storage 接口** | `NOTES §62`、`§10.4` |
 | **「两侧都没反应」** | 线缆会话彻底死 | 拔插对拷线重置会话 → 重启两端 | `AGENTS §8` 急救表 |
@@ -1112,6 +1123,7 @@ powershell.exe -NoProfile -Command 'Get-Content C:\Users\Public\km.log  -Tail 20
 | 任何时刻**只有一个主控**（grab） | 帧管道双向全丢、剪贴板两边"未确认" | `L17` + 角色协商 + `--hw-kmb` / `--hw-km` |
 | **驱动侧必须独占**本地键鼠 | 两机同时打字 / 鼠标双动 | `gate.sh --hw-kbdexcl`（本轮新增） |
 | 交出去的**必须收得回来**（回程手势 + 看门狗；**不使用热键**） | 用户被锁死在对端，只能拔线 | `L8` + `coretest` + `--hw-kmb` |
+| 回程判据的**输入源**必须与本能力同源（不能挂在"对端剪贴板代理存活"上） | 对端代理一死：键鼠能过去、**回不来**，且日志静默（第 63 轮现场 25 分钟） | **当前是欠账**（无死手开关）→ `NOTES §78.4` |
 | 判据必须与它**保护的通道同源** | 静默反向行为（本轮双重输入就是这条被违反） | `AGENTS §9` 的坑表（人工 review + 双档真机回归） |
 | 一条链路**只有一个主人**（厂商/我们） | 一接管就卡死，只能拔线 | `L1` + `vendor-off.vbs` + `--pre` |
 
@@ -1244,3 +1256,128 @@ pgrep -x otikm | wc -l                         # 1
 守卫取消、VT 不变、X 键盘不掉）。**守卫没在跑时该脚本会中止、不会注入**。
 
 **回滚**：`sudo systemctl disable --now otilink-sosguard && sudo rm /etc/systemd/system/otilink-sosguard.service /usr/local/bin/sosguard.sh`。
+
+## 23. 【第 61 轮】鼠标"卡几秒 / 来回不顺畅"的定层与判据（2026-11-06）
+
+**已根治的根因**：Windows 剪贴板 PowerShell 代理读帧太慢（旧版主循环 1.3~9s/轮），麒麟向它写
+64KB 帧时会在 SCSI 命令里阻塞 250~700ms；对拷线是**单队列**设备，HID 注入写排在同一条设备队列
+后面 → 用户看到"在 Windows 移动一段时间卡几秒"、"交接手势一顿一顿"。
+修法：Windows 代理 **BuildTag `nativepump-2`**（`windows/otiagent.ps1` 内嵌 C# `CablePump` 后台线程
+独占设备，PS 主循环不再做设备 I/O）；麒麟侧删掉"HID 优先窗口"并加慢操作守卫。
+
+**怎么判断现在跑的是不是新实现（各 1 行）**：
+
+```bash
+grep -a 'build nativepump' /mnt/c/Users/Public/clip.log | tail -1     # 期望 nativepump-2
+grep -a '线缆泵: build' /mnt/c/Users/Public/clip.log | tail -1          # 期望同一 BuildTag
+grep -a 'PUMP rx=' /mnt/c/Users/Public/clip.log | tail -3              # 每 5s 一行（rx/tx/maxread/maxwrite/drop）
+tail -20 /mnt/c/Users/Public/cable.log                                  # 泵自己的日志：CABLEPUMP start / SLOWOP / error
+grep -a '写入侧 HID 优先' /tmp/otikm.log | tail -1                     # 麒麟侧新实现标志行
+```
+
+**关键指标（客观判定）**：
+
+```bash
+cd re/tools && ./gate.sh --hw-lat          # 期望：hidlat MAXGAP ≤ 200ms；新实现实测 ~15ms
+cd re/tools && ./gate.sh --hw-clipstall    # 650KB 剪贴板突发期间 MAXGAP ≤ 40ms（需 Windows 已解锁）
+grep -a 'SLOWOP' /tmp/otikm.log /tmp/rk.log | tail   # 新 Windows 泵下应为空（0 次）
+grep -a '交接耗时' /tmp/otikm.log | tail             # 期望 <100ms（实测 15ms）
+```
+
+**常见误判**：
+* Windows **锁屏**时 `Set-Clipboard/Get-Clipboard` 必然 `ExternalException`（实测 ~1.2s）：
+  期间剪贴板"未确认"、麒麟重发 3 次放弃**是正常现象**，解锁后自愈（新版代理会打
+  `[warn] 应用远端剪贴板失败（锁屏/剪贴板被占用？已忽略，代理继续）`，不会再崩）。
+* 麒麟处于**本机控制态**时，直写 HID 包推不动 Windows 光标（测量必须在"HID 模式：指针交给对端"下做）。
+* Windows 代理 `clip.log` 里 `LOOP 慢轮` 现在只反映 **PS 剪贴板/文件处理**耗时（取帧已是微秒级出队），
+  不再等于"鼠标冻结"；看 `PUMP maxread/maxwrite` 与麒麟 `hidlat` 才准。
+
+**回滚**（任一异常时）：
+```bash
+# Windows：恢复部署前的旧代理（win-pump2 部署时已备份）
+cp /mnt/c/Users/Public/otiagent.baseline.ps1 /mnt/c/Users/yezi4/otilink/otiagent.ps1
+cd re/windows && ./deploy.sh --restart
+
+# 麒麟：回到上一版源码后部署 + 重启
+cd re && git checkout -- otilink/otikm.c otilink/otikm_core.c otilink/otikm_core.h \
+    otilink/otilink.c otilink/otilink.h otilink/otitrans.c otilink/otitrans.h otilink/mocktest.c otilink/coretest.c
+cd tools && ./gate.sh --deploy-kylin     # 再按 §4.1 重启 otikm
+```
+
+---
+
+## 24. 【第 63 轮】拓扑 B「鼠标突然回不到麒麟」= Windows 剪贴板代理崩溃（2026-11-18）
+
+> 症状原话：**「鼠标回不到kylin」**。指针已经在 Windows 上、怎么推都回不来；麒麟日志
+> **停在 `HID 模式：指针交给对端` 之后一片空白**。完整复盘见 `NOTES §78`。
+
+### 24.1 为什么"代理死了"会让人回不来（一句话）
+
+拓扑 B 的**键鼠转发**确实是零软件（HID 直发，Windows 内核消费），但**回程判据**要读
+Windows 代理每 150ms 回传的**真实光标位置**（`OTI_MSG_CURSOR`）。代理进程一死：
+遥测断 → `cursor_ever=1` 之后**没有计数回退**（第 61 轮故意删掉，`coretest 1g` 钉死）→
+回程条件恒假，而且连诊断日志都不打（`prog` 恒 0）。**结论：代理死 = 回程能力死。**
+
+### 24.2 三条命令定层（拓扑 B，全部只读）
+
+```bash
+# ① Windows 代理活着吗？（空 = 死）
+powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.CommandLine -like '*otiagent.ps1*' } | select ProcessId,CreationDate"
+
+# ② 代理日志/崩溃证据
+ls -l /mnt/c/Users/Public/clip.log            # mtime 停更 = 代理没了
+powershell.exe -NoProfile -Command "Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddHours(-6)} | select TimeCreated,Message | fl"  # 找 0xc0000409 / ucrtbase.dll
+
+# ③ 麒麟侧：是否停在"交给对端"后静默
+ssh kylin@<IP> 'tail -5 /tmp/otikm.log; pgrep -x otikm'
+```
+
+判据：**① 空 + ③ 停在 `HID 模式：指针交给对端`** → 就是本条；不要再调阈值/改手势。
+另外最便宜的**分层探针**：驱动状态下推鼠标看 **Windows 光标动不动** —— 动 = 捕获/HID 转发正常
+（只是回程判据静默）；不动 = 转查 `ps -L -o stat,wchan` 的 `D` 态 / `dmesg`（USB 卡死，见 `§65`）。
+
+### 24.3 恢复（先救人）
+
+```bash
+# 1) 先把控制权拿回本机（急救，立即释放 EVIOCGRAB；之后按 §4.1 重启 otikm）
+ssh kylin@<IP> 'pkill -x otikm'          # 若 pkill 卡住：pkill -9 -x otikm
+
+# 2) 重新拉起 Windows 代理（**不要手工 cp**，L12）
+export PATH="/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0:$PATH"
+cd re/windows && ./deploy.sh --restart
+#    期望：stopped <pid> + [ok] 剪贴板代理已在跑（1 个）
+#    clip.log 头行：OTiLink 剪贴板代理 build nativepump-24
+
+# 3) 确认遥测恢复后，把鼠标往右（朝麒麟）推 → 日志应出现
+#    回程判据：对端光标 (4479,xxx) 已在入口边（Nms 前回传；…）→ 已释放… → 回程令牌 F24 已发（… rc=0）
+```
+
+**为什么必须用 `deploy.sh`**：`nativepump-23` 及更早的代理有个**恢复路径 bug** —— 单实例守卫会
+把 `deploy.sh` 的**轮询进程**（命令行里含 `-like '*-File*otiagent.ps1*'` 字面量）当成"另一个代理"
+→ 新代理自杀退出、部署脚本报「代理没起来」。`nativepump-24` 已修（守卫排除 `-Command`）。
+若现场看到 `clip.log` 只有 `已有一个剪贴板代理在跑（pid=…）`，就是这个 bug（升级代理即可）。
+
+### 24.4 判断"看门狗在不在"（它本该 12 秒内自动救回来）
+
+```bash
+powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | ? { \$_.CommandLine -like '*clip-watchdog*' } | select ProcessId"
+tail -3 /mnt/c/Users/Public/watchdog.log     # 期望有 `看门狗启动 pid=… interval=10s`
+```
+
+2026-11-18 现场看门狗**没在跑**（`watchdog.log` 最后一条 11-05）；启动项 `otilink-watchdog.vbs`
+只在**登录时**执行，而该机 62 天没重新登录 → 崩溃后无人重启。已手动拉起；根治见 `NOTES §78.4`。
+
+### 24.5 本条的已知欠账（别以为已经根治）
+
+1. **L8 死手开关没做**：代理再崩一次，仍会"能过去、回不来"（现在只是多了看门狗 12s 内重启）。
+   设计已写死在 `NOTES §78.4`（遥测龄 > 3s → 消息泵线程交还 + 落点 + 释放独占 + 令牌；锁屏只告警）。
+2. **代理崩溃根因未定位**（`0xc0000409` 子码 7 = `FAST_FAIL_FATAL_APP_EXIT`，偏移 `ucrtbase!abort+0x4e` → 原生 `abort()`；
+   同签名崩溃 10-16 也发生过 → 会复发）。抓下次崩溃证据（**管理员各一条**）：
+   ```powershell
+   # A. 配置 LocalDumps（对已发生的崩溃无效，只抓未来）
+   $k='HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\powershell.exe'; New-Item $k -Force|Out-Null; New-ItemProperty $k DumpFolder 'C:\Users\Public\crashdumps' -PropertyType ExpandString -Force|Out-Null; New-ItemProperty $k DumpType 2 -PropertyType DWord -Force|Out-Null; New-ItemProperty $k DumpCount 10 -PropertyType DWord -Force|Out-Null; New-Item -ItemType Directory 'C:\Users\Public\crashdumps' -Force|Out-Null
+   # B. 读 11-18 那次的归档（看 StackHash / 有无 memory.hdmp）
+   $p=(Get-ChildItem 'C:\ProgramData\Microsoft\Windows\WER\ReportArchive' -Directory -Filter 'AppCrash_powershell*' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName; Get-ChildItem $p; Get-Content -LiteralPath (Join-Path $p 'Report.wer') -Encoding Unicode
+   # 有 dump：cdb -z memory.hdmp -c "!analyze -v; ~*k"
+   ```
+3. 看门狗自己也会跑丢（11-05 之后无声），缺"谁看护看门狗"。

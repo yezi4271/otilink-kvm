@@ -1,0 +1,14 @@
+#!/bin/sh
+# pre-push —— 推送前跑静态门禁（秒级）；设置 GATE_SKIP_HOOK=1 显式跳过
+set -u
+if [ "${GATE_SKIP_HOOK:-}" = "1" ]; then
+    echo "pre-push: GATE_SKIP_HOOK=1，跳过静态门禁" >&2
+    exit 0
+fi
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+if [ ! -x "$ROOT/tools/gate.sh" ]; then
+    echo "pre-push: 找不到 $ROOT/tools/gate.sh" >&2
+    exit 1
+fi
+echo "pre-push: tools/gate.sh --static ..." >&2
+"$ROOT/tools/gate.sh" --static

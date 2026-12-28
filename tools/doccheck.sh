@@ -9,6 +9,8 @@
 #   * 禁用 pkill -f            —— 会杀掉调用者自己（匹配到自己的命令行）
 #   * 回归脚本必须注册进门禁   —— 新写的验证脚本不能被遗忘在角落
 #   * AGENTS.md 引用的路径存在 —— 文档漂移
+#   * Python 语法 / Makefile BINS 均被 .gitignore 忽略
+#   * known-issues 必须有 owner/未过期期限/NOTES 证据
 #
 # 用法： ./doccheck.sh [--stamp]      （--stamp 只用于"我确认已 bump BuildTag"后更新指纹）
 set -u
@@ -18,7 +20,7 @@ STAMP_ONLY=0
 [ "${1:-}" = "--stamp" ] && STAMP_ONLY=1
 
 # ---------------------------------------------------------------- 语法
-stage "1/6 shell 语法（bash -n / sh -n）"
+stage "1/6 shell 与 Python 语法（bash -n / sh -n / ast.parse）"
 while IFS= read -r f; do
     if head -1 "$f" | grep -q '/bin/sh$'; then
         sh -n "$f" 2>/dev/null && ok "sh -n $(realpath --relative-to="$RE_DIR" "$f")" \
@@ -27,7 +29,18 @@ while IFS= read -r f; do
         bash -n "$f" 2>/dev/null && ok "bash -n $(realpath --relative-to="$RE_DIR" "$f")" \
             || bad "bash -n 失败: $f"
     fi
-done < <(find "$RE_DIR" -name '*.sh' -type f | sort)
+done < <(find "$RE_DIR" \( -path "$RE_DIR/.git" -o -path "$RE_DIR/portable/dist" -o -name '__pycache__' \) -prune -o -name '*.sh' -type f -print | sort)
+if command -v python3 >/dev/null 2>&1; then
+    while IFS= read -r f; do
+        if python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$f" 2>/dev/null; then
+            ok "python 语法 ok $(realpath --relative-to="$RE_DIR" "$f")"
+        else
+            bad "python 语法失败: $f"
+        fi
+    done < <(find "$RE_DIR" \( -path "$RE_DIR/.git" -o -path "$RE_DIR/portable/dist" -o -name '__pycache__' \) -prune -o -name '*.py' -type f -print | sort)
+else
+    warn "没有 python3，跳过 Python 语法检查"
+fi
 
 # ---------------------------------------------------------------- 编译
 stage "2/6 本地编译（make all + coretest）"
@@ -66,6 +79,16 @@ for f in "$RE_DIR/portable"/*.cmd; do
 done
 grep -q 'BuildTag' "$WIN_DIR/otiagent2.cs" && ok "otiagent2.cs 有 BuildTag（能认正在运行的版本）" \
     || bad "otiagent2.cs 没有 BuildTag：无法判断跑的是哪一版"
+# Makefile 声明的每个二进制都必须在 .gitignore 里（编译产物不入库，见 AGENTS §1 / .gitignore）
+if [ -f "$OTI_DIR/Makefile" ]; then
+    BINS_LINE=$(sed -n 's/^BINS[[:space:]]*=[[:space:]]*//p' "$OTI_DIR/Makefile" | head -1)
+    MISSING_IGNORE=""
+    for b in $BINS_LINE; do
+        grep -qx "otilink/$b" "$RE_DIR/.gitignore" || MISSING_IGNORE="$MISSING_IGNORE $b"
+    done
+    if [ -z "$MISSING_IGNORE" ]; then ok "Makefile BINS 全部已在 .gitignore（编译产物不入库）"
+    else bad ".gitignore 缺少编译产物：$MISSING_IGNORE（请补 otilink/<name>，否则二进制会被误提交）"; fi
+else bad "缺 otilink/Makefile"; fi
 
 # ---------------------------------------------------------------- 指纹门禁
 stage "4/6 改码必 bump 版本（BuildTag 指纹）"
@@ -139,16 +162,41 @@ stage "6/6 文档与脚本注册一致性"
 if [ -f "$RE_DIR/AGENTS.md" ]; then
     MISSING=$(grep -o 're/[A-Za-z0-9_./-]*' "$RE_DIR/AGENTS.md" | sed 's/[.,;:)]$//' | sort -u \
               | grep -v '\*' | while read -r p; do
-                    [ -e "$RE_DIR/../$p" ] || echo "$p"; done)
+                    [ -e "$RE_DIR/${p#re/}" ] || echo "$p"; done)
     if [ -z "$MISSING" ]; then ok "AGENTS.md 引用的路径全部存在"
     else bad "AGENTS.md 引用了不存在的路径："; echo "$MISSING" | sed 's/^/      /'; fi
 else bad "缺 re/AGENTS.md（agent 运行规范入口）"; fi
-# 2) 回归脚本必须被 gate.sh 注册
-for s in clipreg.sh xferreg.sh hwtest.sh kmbret.sh kbdexcl.sh hidlat.sh sosreg.sh xferlocal.sh coretest; do
-    if [ -e "$OTI_DIR/$s" ]; then
-        grep -q "$s" "$RE_DIR/tools/gate.sh" && ok "$s 已注册进门禁" || bad "$s 没被 gate.sh 注册（新验证脚本不许漏注册）"
-    else warn "缺少回归脚本 $s"; fi
+# 2) 回归脚本必须被 gate.sh 注册 —— 自动发现 otilink/*.sh：
+#    除显式辅助脚本外，每个脚本都必须在 gate.sh 出现，新增脚本不能悄悄漏注册。
+#    辅助脚本不是回归门禁（一次性安装/启动/手工测量/探针），新增必须在这里写原因。
+HELPER_SH="
+bringup-linux.sh       # 一次性 bring-up
+handofflat.sh          # 手工延迟测量
+install-kylin.sh       # 安装
+uninstall-kylin.sh     # 卸载
+label-kysec.sh         # 被 gate.sh --deploy-kylin 调用
+run-kylin.sh           # 麒麟侧启动入口
+setclip.sh             # X11 剪贴板辅助
+sosguard.sh            # SOS 保活服务脚本
+interop.sh             # 手工跨实现互通测试
+sgtest.sh              # 手工 SG_IO 设备测试
+volumeclip-linux.sh    # 手工共享卷实验
+"
+for f in "$OTI_DIR"/*.sh; do
+    [ -f "$f" ] || continue
+    s=$(basename "$f")
+    if printf '%s\n' "$HELPER_SH" | grep -Eq "^$s([[:space:]]|$)"; then
+        ok "$s 是辅助脚本（不要求进门禁；见 doccheck.sh HELPER_SH）"
+    elif grep -q "$s" "$RE_DIR/tools/gate.sh"; then
+        ok "$s 已注册进门禁"
+    else
+        bad "$s 没被 gate.sh 注册（新验证脚本不许漏注册；确属辅助则加入 doccheck.sh 的 HELPER_SH 并写原因）"
+    fi
 done
+if [ -e "$OTI_DIR/coretest" ] || [ -f "$OTI_DIR/coretest.c" ]; then
+    grep -q 'coretest' "$RE_DIR/tools/gate.sh" && ok "coretest 已注册进门禁" \
+        || bad "coretest 没被 gate.sh 注册（新验证脚本不许漏注册）"
+fi
 # 2b) 绿色包门禁脚本也必须被注册（它不在 otilink/ 下，单独查一次）
 if [ -e "$RE_DIR/tools/portablecheck.sh" ]; then
     grep -q 'portablecheck.sh' "$RE_DIR/tools/gate.sh" && ok "portablecheck.sh 已注册进门禁"         || bad "portablecheck.sh 没被 gate.sh 注册（新验证脚本不许漏注册）"
@@ -157,5 +205,38 @@ else warn "缺少 tools/portablecheck.sh"; fi
 for d in HANDOFF.md NOTES.md RUNBOOK.md PROTOCOL.md AGENTS.md; do
     [ -f "$RE_DIR/$d" ] && ok "文档 $d 存在（$(wc -l < "$RE_DIR/$d") 行）" || bad "缺文档 $d"
 done
+# 4) known-issues：格式 <slug> = owner=...; expires=YYYY-MM-DD; ...NOTES...；过期即 FAIL
+KI="$RE_DIR/tools/known-issues.txt"
+if [ -f "$KI" ]; then
+    TODAY=$(date +%F)
+    SEEN=""
+    KI_BAD=0
+    while IFS= read -r line; do
+        case "$line" in ''|\#*) continue ;; esac
+        if ! printf '%s\n' "$line" | grep -Eq '^[a-z0-9_-]+[[:space:]]*='; then
+            bad "known-issues 行格式错误（应为 <slug> = ...）: $line"; KI_BAD=1; continue
+        fi
+        slug=$(printf '%s\n' "$line" | sed 's/[[:space:]]*=.*//')
+        rest=${line#*=}
+        if printf ' %s ' "$SEEN" | grep -q " $slug "; then
+            bad "known-issues slug 重复: $slug"; KI_BAD=1
+        fi
+        SEEN="$SEEN $slug"
+        if ! printf '%s\n' "$rest" | grep -Eq 'owner=[^[:space:];]+'; then
+            bad "known-issues 缺 owner=<谁>：$slug"; KI_BAD=1
+        fi
+        expires=$(printf '%s\n' "$rest" | grep -o 'expires=[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | head -1 | cut -d= -f2)
+        if [ -z "$expires" ]; then
+            bad "known-issues 缺 expires=YYYY-MM-DD：$slug"; KI_BAD=1
+        elif [ "$expires" \< "$TODAY" ]; then
+            bad "known-issues 已过期（$expires < $TODAY），请修复或重新确认：$slug"; KI_BAD=1
+        fi
+        printf '%s\n' "$rest" | grep -q 'NOTES' || { bad "known-issues 缺 NOTES 证据指向：$slug"; KI_BAD=1; }
+        grep -q -- "$slug" "$RE_DIR/tools/gate.sh" || { bad "known-issues slug 未在 gate.sh 出现：$slug"; KI_BAD=1; }
+    done < "$KI"
+    [ "$KI_BAD" -eq 0 ] && ok "known-issues 校验通过（格式 / owner / 期限 / 证据 / slug）"
+else
+    warn "缺 tools/known-issues.txt"
+fi
 
 summary "静态与文档门禁（doccheck）"

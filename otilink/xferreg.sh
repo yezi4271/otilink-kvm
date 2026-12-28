@@ -88,6 +88,33 @@ if (\$d) { \$f = Join-Path \$d.FullName 'xferreg_k.bin'; if (Test-Path \$f) { (G
 [ "$EXP" = "$GOT" ] && ok "L→W md5 一致（${T} 秒）" || bad "L→W md5 不一致：期望 $EXP 实收 $GOT"
 pwsh_cmd "((Get-Clipboard -Format FileDropList) -join ';')" | grep -q "xferreg_k.bin" && ok "Windows 剪贴板已设文件拖放" || bad "Windows 剪贴板没设文件拖放"
 
+# ---------------- ②b 长中文文件名回归（2026-11-10 SIGABRT 事故） ----------------
+# 复现条件：麒麟 → Windows 传 >8MB 文件，且文件名 UTF-8 > 36 字节。
+# 旧代码 tx_send_done 用 uint8_t b[64] 拼 DONE 帧，memcpy(b+28, name, nl) 越界，
+# 麒麟 glibc 的 _FORTIFY_SOURCE 用 __memcpy_chk 直接 abort（SIGABRT）→ 整个 otikm
+# 死掉 → 鼠标再也去不了 Windows。判据：md5 一致 + 麒麟 otikm 仍存活（没崩）。
+echo "=== 2b/4 麒麟 → Windows 长中文文件名（SIGABRT 回归）==="
+LONGNAME='内蒙古电力（集团）有限公司储能业务一体化项目验收报告第二版.docx'
+LOGL=$(newlines_log)
+kssh "mkdir -p /tmp/otilink-reg-long && head -c 12000000 /dev/urandom > '/tmp/otilink-reg-long/$LONGNAME' && printf 'file:///tmp/otilink-reg-long/%s\n' '$LONGNAME' > /tmp/otilink-reg-long.uri && md5sum < '/tmp/otilink-reg-long/$LONGNAME'" > /tmp/xferreg_long_expected.txt
+EXP=$(grep -oE '^[0-9a-f]{32}' /tmp/xferreg_long_expected.txt | head -1)
+T0=$(date +%s)
+kssh "cd ~/otilink && ./setclip.sh /tmp/otilink-reg-long.uri text/uri-list" >/dev/null
+for i in $(seq 1 90); do
+    sleep 2
+    agent_since "$LOGL" | grep -qE "接收完成|中止|超时" && break
+done
+T=$(( $(date +%s) - T0 ))
+agent_since "$LOGL" | grep -E "xfer" | tail -3 | sed 's/^/    /'
+GOT=$(pwsh_cmd "
+\$d = Get-ChildItem \$env:TEMP -Directory -Filter 'otilink_files_*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (\$d) { \$f = Get-ChildItem \$d.FullName -Filter '*.docx' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if (\$f) { (Get-FileHash \$f.FullName -Algorithm MD5).Hash } else { 'nofile' } } else { 'nodir' }" | tail -1 | tr 'A-Z' 'a-z')
+[ "$EXP" = "$GOT" ] && ok "L→W 长文件名（${#LONGNAME} 字符）md5 一致（${T} 秒）" \
+    || bad "L→W 长文件名 md5 不一致：期望 $EXP 实收 $GOT"
+kssh 'pgrep -x otikm >/dev/null && echo alive' | grep -q alive \
+    && ok "长文件名传输后麒麟 otikm 仍存活（无 SIGABRT）" \
+    || bad "麒麟 otikm 已崩溃（疑似 SIGABRT）—— 检查 deploy-kylin 是否已部署本轮修复"
+
 # ---------------- ③ 传输期间键鼠 ----------------
 echo "=== 3/4 传输期间键鼠不卡（HID 推光标）==="
 LOG2=$(newlines_log)
