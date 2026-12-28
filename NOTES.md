@@ -5770,6 +5770,8 @@ $ grep -ac "X Error" /tmp/rk.log
 * `tools/gate.sh --local` → **PASS=9 FAIL=0 KNOWN=1**（`tcptest` 仍为老账，未借整改修它）
 * CI 首跑失败原因：`AGENTS.md` 引用了本地存在但未入库的 `re/mac/`（干净 checkout 不存在）；
   另 doccheck 会扫到被忽略的 `portable/dist`。已改为本地路径不带 `re/` 前缀并排除 `portable/dist`/`.git`。
+* CI 第二跑失败原因：`re/...` 路径检查按仓库父目录解析，只在目录名恰好为 `re` 时成立；已改为
+  按仓库根解析（`${p#re/}`）。`gate.sh` 失败时现在会额外打印 `[FAIL]` 明细行。
 * 未运行：所有 `--hw-*`、`--deploy-kylin`、`--portable`（无真机/未构建绿色包）；CI 首次运行在推送后确认。
 
 ### 83.3 复审提醒

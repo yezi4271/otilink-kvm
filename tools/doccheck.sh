@@ -162,7 +162,7 @@ stage "6/6 文档与脚本注册一致性"
 if [ -f "$RE_DIR/AGENTS.md" ]; then
     MISSING=$(grep -o 're/[A-Za-z0-9_./-]*' "$RE_DIR/AGENTS.md" | sed 's/[.,;:)]$//' | sort -u \
               | grep -v '\*' | while read -r p; do
-                    [ -e "$RE_DIR/../$p" ] || echo "$p"; done)
+                    [ -e "$RE_DIR/${p#re/}" ] || echo "$p"; done)
     if [ -z "$MISSING" ]; then ok "AGENTS.md 引用的路径全部存在"
     else bad "AGENTS.md 引用了不存在的路径："; echo "$MISSING" | sed 's/^/      /'; fi
 else bad "缺 re/AGENTS.md（agent 运行规范入口）"; fi

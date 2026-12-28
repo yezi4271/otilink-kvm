@@ -81,6 +81,7 @@ run_stage() {                          # run_stage <ascii-slug> <显示名> <命
             printf '        原因: %s\n' "$reason"
             stage_known "$name"
         else
+            grep -E '\[FAIL\]' "$log" | head -10 | sed 's/^/      /'
             tail -20 "$log" | sed 's/^/      /'
             bad "$name 失败（详见 $log）"
             stage_result "$name" 1
