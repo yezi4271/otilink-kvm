@@ -152,7 +152,7 @@ Mac 作为**主控端本轮不支持**（见 §6）。
 cd re/tools
 ./gate.sh --portable      # 绿色包门禁（产物新鲜度/GLIBC 基线/依赖/清单/入口脚本/PS 解析 + 可选容器矩阵）
 ./gate.sh --static        # 静态与文档一致性（含 BOM/CRLF/脚本注册检查）
-./gate.sh --full          # 本机 + 三条真机链路（改协议/拓扑时跑）
+./gate.sh --full          # 拓扑 A 核心收尾：本机 + hw-clip + hw-km + hw-xfer（不含拓扑 B/专项档）
 ```
 
 `gate.sh --portable` 会拦住这几类事故：**发的是旧二进制**（源码指纹不符）、**在太新的机器上编**

@@ -4,6 +4,27 @@
 > 目标：OTi/瀚邦 USB2.0 对拷线（`0ea0:2213`），麒麟 ↔ Windows 键鼠共享 + 剪贴板。
 > **当前状态：目标全部达成**（键鼠双向、文本/图片/文件剪贴板双向、≤500MB 大文件双向），
 > 三条免手动回归脚本 + 看门狗/拔插自愈。出问题的自救命令见 `RUNBOOK §15.13.7`。
+> **⚠️ 2026-11-20 第 64 轮（现场「鼠标移动不到 Windows」）**：**不是 Windows 剪贴板代理**（它自 11-18 起一直在跑、nativepump-24），
+> 是麒麟 **`otikm` 进程被信号杀掉**（`pgrep -x otikm`=0；日志停在 16:54:20 的一次**正常回程**之后，**无 core、无 OOM/journal**，
+> 干净退出会打统计行所以也不是正常退出）→ 没有转发者。线缆/设备都在位。按 `RUNBOOK §4.1` 用
+> `setsid -f nohup ./run-kylin.sh` 重启后恢复（`PPID=1`、`SID=自身`、`pgrep|wc -l`=1，用户复测"能过去了"）。
+> **欠账（第 2 次咬人）**：`otikm` 仍无进程监管（11-10 崩、11-20 被杀都只能人工重启）；supervisor 方案见 `NOTES §79.5`（未实施，待用户确认）。
+> 排障分工：**回不来**先看对端遥测（§78）；**过不去**先 `pgrep -x otikm`（§79）。
+>
+> **⚠️ 2026-11-18 第 63 轮（现场「鼠标回不到 kylin」）**：拓扑 B 下指针卡在 Windows 25 分钟。三层真因：
+> ① **Windows 剪贴板代理 10:28:09 崩溃**（`0xc0000409` / `ucrtbase.dll`，WER **BEX64**；子码 7 = `FAST_FAIL_FATAL_APP_EXIT`、偏移 `abort+0x4e` → **原生代码 `abort()`**；
+> 该实例 11-06 17:20 启动、已连跑 12 天，**同签名崩溃 10-16 17:03 也发生过** → 会复发）；
+> ② **剪贴板看门狗没在跑**（`watchdog.log` 停在 11-05；启动项只在登录时执行，本机 62 天没重新登录）→ 无人重启；
+> ③ `cursor_ever=1` 之后**回程判据没有计数回退**（第 61 轮故意删除、`coretest 1g` 钉死）→ 对端遥测一断，
+> 回程条件**恒假**，且日志**彻底静默**（停在 `HID 模式：指针交给对端`）。这是 **L8 的实质违反**。
+> **恢复**：`cd re/windows && ./deploy.sh --restart`（PATH 要含 Windows 目录）→ 推右即回；证据
+> `回程判据：对端光标 (4470,971) 已在入口边（2ms 前回传；已外推 1/16…）` → `已释放…` → `回程令牌 F24 已发（消息泵线程，rc=0）`。
+> **本轮修复**：代理单实例守卫把 `deploy.sh --restart` 的**轮询进程**当第二个代理 → 新代理自杀、恢复路径失效
+> （`clip.log` 只有 `已有一个剪贴板代理在跑（pid=…）`）；已修（守卫排除 `-Command`），BuildTag **`nativepump-23 → nativepump-24`**，
+> `--static` PASS=86；看门狗已手动拉起（pid 72892）。
+> **欠账**：① **L8 死手开关未做** —— 代理再崩仍会"能过去、回不来"（设计见 `NOTES §78.4`，需机器空闲窗口跑 `--hw-kmb`）；
+> ② 代理崩溃根因未定位（WER 需提权/无本地 dump）；③ 谁看护看门狗。细节 `NOTES §78`、排障 `RUNBOOK §24`、索引 `RUNBOOK §19.2 ⑦`。
+>
 > **⚠️ 规范已更新（第 54 轮，用户指令）**：**不使用热键**；L8 改为"回程判据 + 看门狗"，
 > 切换=把鼠标推到**朝对端那条边**、收回=鼠标**回程手势**（要明确往回推，不是一碰就回）；拿不回就 `pkill -9 -x otikm`。
 > **⚠️ 2026-10-10 蓝屏复盘（NOTES §71）**：真凶是 **AIC8800 USB 网卡驱动 oops + disconnect/deinit 死锁**（`aic8800_fdrv`，taint OE）
@@ -24,6 +45,14 @@
 > **⚠️ 动手前先读 `re/AGENTS.md`（agent 运行规范：硬约束/工作流/门禁矩阵/DoD）**；
 > 门禁入口 `re/tools/gate.sh`（`--pre` 体检 / `--static` 静态 / `--local` 本机 /
 > `--hw-clip|--hw-km|--hw-kmb|--hw-kbdexcl|--hw-lat|--hw-xfer` 真机 / `--deploy-kylin` 部署 / `--report` 看上次报告）。
+> **⚠️ 2026-12-28 规范整改**：新增 CI（`.github/workflows/gate.yml` 跑 `--static --local`）、
+> pre-push 钩子（`re/tools/install-hooks.sh`）、门禁自测（`re/tools/test-gate.sh`）；
+> `doccheck.sh` 增加 Python 语法 / BINS 忽略 / known-issues（owner+expires）校验与脚本自动发现；
+> `--full` 语义修正为拓扑 A 核心档（不等于所有真机档）。本地验证：`--static` 118 PASS / 0 FAIL、
+> 门禁自测 5/5、`--local` 9 PASS / 0 FAIL / 1 KNOWN（`tcptest`）；真机档未运行。
+> 文档归属：规则=`AGENTS.md`、操作/排障=`RUNBOOK.md`、历史/证据=`NOTES.md`、状态=`HANDOFF.md`；
+> 临时失败只登记在 `re/tools/known-issues.txt`（带 owner/expires）。CI 每次 push/PR 跑 `--static --local`；
+> 本地可 `cd re/tools && ./install-hooks.sh` 装 pre-push 静态门禁。`--full` 只覆盖拓扑 A 的 `local + hw-clip/hw-km/hw-xfer`，不是所有真机档。
 > 当前状态（第 49 轮复跑）：static 80 PASS、pre 24 PASS、local 9 PASS（+`tcptest` KNOWN）、
 > hw-clip 17+7、**hw-kbdexcl 26 PASS（新档）**、hw-kmb 20 PASS / 0 FAIL / 2 WARN（已校准）、
 > hw-lat 5 PASS、`--portable` 2 FAIL（`dist/` 过期，见下）。
@@ -223,6 +252,24 @@
 上一轮留下的两件事（①"多块剪贴板 CRC/格式失败"、②"Windows→麒麟 文件方向"）**已查清并修掉**（§4，①一半是误判）；
 本轮新增的"大文件流式传输"见 §4.3。
 回归现状：`./clipreg.sh`（剪贴板 17 项）、`./xferreg.sh`（大文件 14 项）、`./hwtest.sh`（键鼠 12 项）**全绿**。
+
+### 1.2 第 66 轮（2026-11-30）：**卡键自愈看护**（X 修饰键残留 → 键盘「打不了字」）
+
+11-26 与 11-30 两次现场同为「麒麟键盘无法输入」：真因是 X server 里某个修饰键停在按下（两次都是 `Super_L`），
+otikm 用 `EVIOCGRAB` 独占键盘期间丢了抬起事件；CapsLock 灯仍正常，极具误导性。
+新增 `otilink/keymod-guard.py`：每 0.3s 对账「X 按键位图 vs 内核 `EVIOCGKEY`」，残留 0.9s 内自动按起；
+`run-kylin.sh` 自动拉起（flock 单实例），`--dump` 是探针，`--once` 是急救。回归 `keymodreg.sh`（`gate.sh --hw-keymod`）。
+详见 `NOTES §80/§81`。**欠账**：锁屏且控制权已在 Windows 时 otikm 仍不释放独占 —— 看护只保证 X 状态干净，
+字符仍到不了麒麟锁屏，需要人工 `pkill -x otikm` 或回程手势（建议的根治见 `NOTES §81.4`）。
+
+### 1.3 第 67 轮（2026-11-30）：「鼠标移动不到 Windows」= otikm 被 Xlib `BadWindow` 默认 handler `exit(1)`
+
+15:48 现场：`pgrep -x otikm`=0、无 core、日志停在一次正常回程；`/tmp/rk.log` 里是
+`X Error of failed request: BadWindow … (X_GetProperty)` —— 锁屏看护取焦点窗口 WM_CLASS 时窗口被销毁，
+Xlib 默认 handler 直接退出进程。修复：`otix11.c` 装 `XSetErrorHandler`（忽略错误）；
+确定性探针 `x11probe`、回归 `xerrreg.sh`（`gate.sh --hw-xerr`，PASS=7）。见 `NOTES §82`。
+**仍然欠账**：otikm 没有进程监管（这是第三次静默死亡：11-10 SIGABRT / 11-20 信号 / 11-30 X 错误），
+建议按 `NOTES §79.5` 加 systemd user unit + 停止闸门。
 
 ### 1.1 第 39 轮新增：**免安装绿色包**（换机器/换发行版走这条）
 

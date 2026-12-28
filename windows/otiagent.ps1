@@ -82,7 +82,11 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 # BuildTag：改本文件必须 bump（日志证据行/部署核对用；与 otiagent2.cs 的 BuildTag 分开）。
 #   pump-throttle-1 → nativepump-1：线缆 I/O 从 PowerShell 主循环搬进 Add-Type 的 C# 后台泵线程。
 #   nativepump-2：锁屏时 Set-Clipboard 抛 ExternalException 会把代理整个带走 —— CLIP 文本应用加 catch（2026-11-06 真机）。
-$script:BuildTag = 'nativepump-23'
+#   nativepump-24：单实例守卫不再把"命令行里只是**提到** otiagent.ps1 的进程"当第二个代理。
+#     2026-11-18 现场：Deploy 的 `--restart` 轮询命令自己命令行里含 `-like '*-File*otiagent.ps1*'`，
+#     代理启动瞬间看到它 → 打印「已有一个剪贴板代理在跑（pid=<轮询进程>）」自杀退出 →
+#     部署脚本报「代理没起来」。崩溃后无人重启时，这是**唯一的恢复路径**，必须可靠。
+$script:BuildTag = 'nativepump-24'
 
 # ---- 单实例守卫（L4 的剪贴板代理版）----
 # 同一条线缆帧管道**只能有一个读者**。两个实例会互相抢走发送授权消息与帧，症状是
@@ -91,9 +95,15 @@ $script:BuildTag = 'nativepump-23'
 # 所以直接在这里挡掉第二个实例。
 if ($Cable -and -not $Selftest -and -not $Scan) {
     $me = $PID
+    # 只把"真正以 -File 跑本脚本"的 PowerShell 算重复实例。
+    # ⚠️ 不能只排除 $PID：任何命令行**字符串**里含 `otiagent.ps1` 的进程都会被误判成第二个代理
+    # （2026-11-18 现场：deploy.sh --restart 的轮询命令 `... -Command "... -like '*-File*otiagent.ps1*'" ...`
+    #  恰好在代理启动瞬间活着 → 新代理把轮询进程当代理、自杀退出 → 部署报"代理没起来"且无人能恢复）。
+    # 真代理的命令行永远是 `... -File "...\otiagent.ps1" -Cable ...`，**不含 -Command**。
     $dupes = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -EA SilentlyContinue |
                Where-Object { $_.ProcessId -ne $me -and $_.CommandLine -and
                               ($_.CommandLine -like '*otiagent.ps1*') -and
+                              ($_.CommandLine -notlike '*-Command*') -and
                               ($_.CommandLine -notlike '*-Selftest*') -and
                               ($_.CommandLine -notlike '*-Scan*') })
     if ($dupes.Count -gt 0) {

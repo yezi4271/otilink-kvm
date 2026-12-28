@@ -19,6 +19,7 @@ otilink/cabletest
 otilink/hidprobe
 otilink/uisim
 otilink/sosinject
+otilink/x11probe
 otilink/hidlat
 otilink/hidmon
 otilink/coretest

@@ -43,6 +43,24 @@ static int inited, failed;
    消息泵线程查锁屏状态）。同一个 Display 连接不是线程安全的，
    不加锁会出现"Xlib: unexpected async reply"甚至崩。锁顺序固定 a->lock → xl，
    本文件从不反向去拿 a->lock，故不会死锁。 */
+/* 2026-11-30：**Xlib 的默认错误处理器会直接 exit(1)**。
+   现场 15:48：`/tmp/rk.log` 末尾
+     X Error of failed request:  BadWindow (invalid Window parameter)
+       Major opcode of failed request:  20 (X_GetProperty)
+   然后 `pgrep -x otikm` = 0 —— 整个键鼠转发停摆（用户看到"鼠标移动不到 Windows"）。
+   起因：锁屏看护每 500ms 取焦点窗口的 WM_CLASS，窗口恰好在 XGetInputFocus 与
+   XGetClassHint 之间被销毁 → BadWindow → Xlib 默认 handler 打印并退出进程。
+   这里装一个"忽略错误"的 handler：拿不到属性就当作"不是锁屏窗"（rc=0），
+   绝不让一次窗口竞态杀掉 otikm。 */
+typedef int (*fn_XErrorHandler)(Display *, void *);
+
+static int x_ignore_error(Display *d, void *e)
+{
+    (void)d;
+    (void)e;
+    return 0;                   /* 不打印、不退出；调用方按请求失败处理 */
+}
+
 static pthread_mutex_t xl = PTHREAD_MUTEX_INITIALIZER;
 
 static void otix11_init(void)
@@ -63,6 +81,15 @@ static void otix11_init(void)
         return;
     }
     dpy = p_open(NULL);                 /* 用 $DISPLAY */
+    {
+        /* 见文件头的 x_ignore_error：Xlib 默认 handler 会 exit(1)，这里必须抢在
+           任何可能失败的请求（XGetClassHint 等）之前装好自己的。 */
+        typedef fn_XErrorHandler (*fn_XSetErrorHandler)(fn_XErrorHandler);
+        fn_XSetErrorHandler p_seteh =
+            (fn_XSetErrorHandler)dlsym(h_lib, "XSetErrorHandler");
+        if (p_seteh)
+            p_seteh(x_ignore_error);
+    }
     if (!dpy) {
         failed = 1;
         return;
@@ -270,6 +297,33 @@ static int name_looks_like_lock(const char *s)
     return strcasestr(s, "screensaver") || strcasestr(s, "lockscreen") ||
            strcasestr(s, "lock-screen") || strcasestr(s, "screen-lock") ||
            strcasestr(s, "screenlock");
+}
+
+/* 回归用（keymodreg/x11probe 调用）：对一个**不存在的窗口**取 WM_CLASS。
+   修复前 Xlib 默认 handler 会直接 exit(1)；修复后必须活着返回 0。
+   不依赖窗口竞态，所以是确定性断言 —— 见 NOTES §82。 */
+int otix11_selftest_badwindow(void)
+{
+    int rc = -1;
+    pthread_mutex_lock(&xl);
+    if (!inited)
+        otix11_init();
+    if (!failed && dpy) {
+        fn_XGetClassHint p_class = (fn_XGetClassHint)dlsym(h_lib, "XGetClassHint");
+        fn_XFree p_free = (fn_XFree)dlsym(h_lib, "XFree");
+        if (p_class) {
+            x_class_hint ch;
+            memset(&ch, 0, sizeof(ch));
+            p_class(dpy, (Window)0x7ffffff0u, &ch);   /* 不存在的窗口 → BadWindow */
+            if (ch.res_name && p_free)
+                p_free(ch.res_name);
+            if (ch.res_class && p_free)
+                p_free(ch.res_class);
+            rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&xl);
+    return rc;
 }
 
 int otix11_lock_screen_active(void)

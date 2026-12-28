@@ -38,4 +38,15 @@ done
 
 echo "启动 otikm --auto：自动发现线缆/输入设备 → 与对端协商角色（可热插拔键鼠插在哪边/谁在用谁当主控）"
 echo "  提示：角色默认由协商决定；要固定用 --role master|slave，要自检用 --dry"
+
+# 卡键自愈看护（第 66 轮，NOTES §80/§81）：otikm 用 EVIOCGRAB 独占键盘期间 X 收不到事件，
+# 若修饰键在独占前按下、独占期间抬起，X 会一直认为它按着 → 之后字母全变快捷键
+# （锁屏密码框一个字打不出，但 CapsLock 灯正常）。现场两次都是 `Super_L` 残留。
+# 看护每 0.3s 对账「X 按键位图 vs 内核 EVIOCGKEY」，修饰键残留 1s 内自动松开；
+# 单实例由脚本内 flock 保证（重复启动静默退出），不依赖 otikm 是否在跑。
+if [ -x ./keymod-guard.py ]; then
+    DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
+        setsid -f nohup ./keymod-guard.py --daemon >/tmp/keymod-guard.out 2>&1 </dev/null
+fi
+
 exec ./otikm "$@"

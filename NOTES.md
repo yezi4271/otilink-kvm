@@ -5372,3 +5372,404 @@ otikm 是主控、Windows 侧零键鼠软件）——指针只在麒麟本机动
 **修法（只改测试，不动产品代码）**：11.6 注入 **170ms**（刚过阈值）+ 首条 `oti_tr_recv` 超时 200→400ms，
 断言 `max >= 150`；连跑 3 次全绿。复跑 `gate.sh --static --local` →
 **PASS=10 FAIL=0 KNOWN=1**（`tcptest` 是已登记的 KNOWN）。
+
+## 78 第 63 轮：现场「鼠标回不到 Kylin」= Windows 剪贴板代理崩溃 + 回程判据**依赖对端遥测**（2026-11-18）
+
+### 78.1 现场现象与定层（先回答"是谁在转发"）
+
+用户报障：**「鼠标回不到kylin」**。拓扑 B（键鼠物理插在麒麟 `Logitech G304` + `SIGMACHIP 键盘`，
+`otikm --auto` 已独占抓取、Windows 侧零键鼠软件），指针推到 Windows 后**推不回来**，卡住约 25 分钟。
+
+| 层 | 事实（均为现场实证） | 证据 |
+|---|---|---|
+| ① 对端能力死了 | Windows 剪贴板代理 `powershell.exe` 在 **10:28:09 崩溃**（异常码 `0xc0000409`，故障模块 `ucrtbase.dll`，WER **BEX64**；子码 P9=**7** = `FAST_FAIL_FATAL_APP_EXIT`，偏移 `ucrtbase.dll+0xa4c2e` 正好是 `abort+0x4e`（`mov ecx,7; int 0x29`）→ **原生代码调用了 `abort()`**，不是栈 cookie 越界）；`clip.log` 最后一行 `10:28:08.836`；实例于 **2026-11-06 17:20:27** 启动（`Event 1000` 的 FILETIME `0x1DD6DD00FB14B6E`），连续跑了 **12 天** | Windows 事件日志 Application Error **1000** + Windows Error Reporting **1001**（BEX64）；`clip.log` mtime |
+| ② 没人重启它 | 剪贴板看门狗**不在跑**：`watchdog.log` 最后一条 **2026-11-05 18:07:32**；启动文件夹的 `otilink-watchdog.vbs` 是 11-02 才创建的，而本机 **62 天没重新登录**（`LastBoot=09/17`）→ 启动项从未执行 | `watchdog.log`、进程表无 `clip-watchdog.ps1` |
+| ③ 回程判据恒假 | 麒麟 **10:37:44** 把指针交给 Windows（`HID 模式：指针交给对端`），**此后 13+ 分钟一行日志都没有**。真因不是线程卡死：`cursor_ever=1` 之后回程**只认 CURSOR 遥测新鲜（TTL 300ms）+ 贴入口边**，遥测过期**没有计数回退**（第 61 轮已故意删除，`coretest 1g` 钉死）→ 判据条件恒假 | `otilink/otikm_core.c:582-665`、`coretest.c:228-248` |
+
+**"13 分钟无日志"为什么是必然**（不是线程卡死）：
+
+* 回程诊断行有 `prog>0` 门槛（`otikm.c:1332-1340`），而 `drv_x/drv_y` 只在 `rem_edge_confirmed || !cursor_ever`
+  时累计（`otikm_core.c:645`）；
+* 本次交接是**向左推出**触发的 → 交接后继续的左移让 `drv_push_out()<0` → 300ms 首帧假设被作废、
+  `rem_edge_confirmed=0`、`drv=0`（`otikm_core.c:651-655`）→ 之后**永不累计** → `prog` 恒 0 →
+  连 1Hz 诊断都不打印，`back` 也恒假（`:658-660`）。
+* 生产配置无 `verbose`，`RECV CURSOR`/`KEEPALIVE` 都不落盘（`otikm.c:1785-1788, 2338-2346`），
+  所以「判据不触发」与「泵/捕获线程卡死」**在日志层面不可区分**。
+* 最便宜的分层探针：**驱动状态下推鼠标，看 Windows 光标动不动** —— 动 = 捕获/HID 转发活着、是判据静默；
+  不动 = 转查 `ps -L -o stat,wchan` 的 `D` 态 / `dmesg`（USB 卡死，见 `§65`）。
+
+### 78.2 恢复与验证（先救人，再谈根治）
+
+1. 重新拉起 Windows 代理（**不手工 cp**，按 L12 走部署脚本）：
+   `cd re/windows && ./deploy.sh --restart`（需把 Windows 目录加进 PATH，见 §78.5）。
+2. 遥测恢复后**推右即回**。现场证据（用户复测："回来了，能正常切换"）：
+
+```text
+[82177.850] 回程判据：对端光标 (4470,971) 已在入口边（2ms 前回传；已外推 1/16；远端桌面 4480x1440；入口边 x=1 y=-1）
+[82177.918] 已释放 Logitech G304（键鼠交还本机桌面）
+[82177.966] HID 模式：指针拉回本机（落点 96,582；已请求释放包 + 令牌，由消息泵发出）
+[82178.085] → 回程令牌 F24 已发（消息泵线程，rc=0）
+```
+
+> 时间戳说明：`say()` 打的是 `CLOCK_MONOTONIC 秒 % 100000`（`otikm.c:222-250`，约 **27.8 小时回绕**），
+> 跨天日志不能按字面排序 —— 本次一度因此误判"多实例"。**未改**（低优先级建议：`% 1000000` 或打全量）。
+
+3. 剪贴板同步恢复的旁证（重新部署后）：麒麟 `CLIP 应用远端剪贴板 10 字节（fmt=1 crc=184ab61e write rc=0，已抑制回发）`；
+   Windows `CLIP 发送 10 字节 … 耗时 60ms`。
+
+### 78.3 恢复路径自身的 bug（本轮修掉，BuildTag `nativepump-23 → nativepump-24`）
+
+第一次 `./deploy.sh --restart` **报「代理没起来」**，`clip.log` 只有一行：
+
+```text
+已有一个剪贴板代理在跑（pid=62984）→ 本实例退出：两个读者会抢同一条线缆管道，双向全丢
+```
+
+真因：代理的**单实例守卫**（`windows/otiagent.ps1:92-104`）只排除自己的 `$PID`，而 `deploy.sh --restart`
+的**轮询命令**命令行里本身就含 `-like '*-File*otiagent.ps1*'` 这段**字面量** → 新代理启动瞬间看到
+轮询进程、把它当成"另一个代理"→ 自杀退出。**崩溃后无人能拉起代理 = 恢复路径不可靠**。
+
+修法（最小）：守卫只把"真正 `-File` 跑本脚本"的进程算重复 —— 增加 `$_.CommandLine -notlike '*-Command*'`
+（真代理命令行永远是 `... -File "...\otiagent.ps1" -Cable ...`，**不含 `-Command`**）。
+验证：`./deploy.sh --restart` 从 `[FAIL] 代理没起来` 变为 `stopped 48972` + `[ok] 剪贴板代理已在跑（1 个）`；
+`clip.log` 头行变 `OTiLink 剪贴板代理 build nativepump-24`。
+
+> 同类坑早已记在 `AGENTS §9`（"自匹配进程过滤会把自己杀掉"），本轮是它在**另一个位置**复发：
+> 不止 `Stop-Process` 会自匹配，**"用命令行子串判断谁是我的同类"** 同样会误伤。
+
+### 78.4 未解决 / 欠账（必须标明，别当成功）
+
+1. **L8 实质违反（最贵的欠账）**：拓扑 B 的 KM 转发确实零软件，但**回程能力**挂在
+   "Windows 剪贴板代理进程存活"上 —— 代理一死，回程能力**直接归零**（不是"概率低"，是条件恒假）。
+   建议**死手开关（dead-man switch）**：驱动中 + `cursor_ever=1` + 遥测龄 > **3000ms**
+   （> TTL 300ms、> CURSOR 周期 150ms 的 20 倍，也 > 传输期 1s 抑制）→ 在**消息泵线程**里
+   `request_release_all + request_token + otikm_core_force_local + 落点 warp + apply_grab(0)`；
+   锁屏时只告警不拉回；每段（每次交接）只触发一次；另加 5s 心跳日志。
+   **本轮未实施**（属「回不来」最贵路径，需机器空闲窗口跑 `gate.sh --hw-kmb`；用户当时正在用机器）。
+2. **代理崩溃根因未定位（但已收敛到"原生 `abort()` 的调用者"）**：
+   纠正一处：`0xc0000409` 子码 P9=7 是 **`FAST_FAIL_FATAL_APP_EXIT`**（不是栈 cookie 校验失败，后者子码是 2），
+   反汇编 `ucrtbase.dll` 显示偏移 `0xa4c2e` = `abort+0x4e`（`mov ecx,7; int 0x29`）→ **原生代码主动 `abort()`**。
+   内嵌的 `Oti`/`CablePump` 是**纯托管 C#，没有 `fixed`/`unsafe`/`stackalloc`**（托管越界只会抛异常，不进 `abort`），
+   所以嫌疑按"把裸指针+长度交给内核"的 native 边界排序（均为**推测**，未定位）：
+   * ① `Oti.Exec`（`windows/otiagent.ps1:276-298`，`SCSI_PASS_THROUGH_DIRECT` 的 `DataBuffer/DataTransferLength/SenseInfoOffset`）
+     —— 泵里唯一把裸指针交给内核的地方（`DeviceIoControl 0x4D014`），崩溃前 750ms 恰好完成一次**慢帧写**（`cable.log`）；
+   * ② GDI+/OLE 剪贴板路径：`ClipImg.DibHash`/`GetPng`/`SetPng`（`:2100-2178`，`CF_DIB` 喂 GDI+）、
+     `Get-Clipboard -Raw`/`Set-Clipboard`（`:3708/:3548`）——都在主线程每 300ms 的剪贴板轮询里；
+   * ③ `Oti.ReadHid`（`:261-264`，`ReadFile` 的 `n` 不受托管数组长度约束）——只在 probe 路径用。
+   **同签名崩溃至少两次**（另一次 2026-10-16 17:03:32，同 `ExceptionCode/Hash/P2-P4`）→ 会复发。
+   下一步取证（需管理员一次，命令已写进 `RUNBOOK §24.5`）：给 `powershell.exe` 配 `LocalDumps`（抓下次 full dump）
+   + 提权读 `WER\ReportArchive\AppCrash_powershell*\Report.wer`（看 `StackHash`、有无 `memory.hdmp`；有 dump 就
+   `cdb -z memory.hdmp -c "!analyze -v; ~*k"` 直接看 `abort()` 的调用者）。
+3. **谁看护看门狗**：看门狗自己跑丢过（11-05 之后无声无息），启动项又依赖"重新登录"。
+   本轮已手动拉起（`watchdog.log: 2026-11-18 11:03:09 看门狗启动 pid=72892`），但缺自愈机制。
+4. **未定位现象**：10:58–11:10 期间观察到每 10s 一对 `powershell -File ...\otiagent.ps1 -Cable -Clipboard …`
+   启动（不重定向、不写 `clip.log`、不报单实例），11:10:40 后自行停止；**启动者未定位、未复现**。
+   对结论无影响（新实例被单实例守卫挡掉、不影响在跑的那个），但值得留个心眼。
+5. 本轮**未跑** `--hw-clip`（用户在用机器、不想再动剪贴板）；改动只在单实例守卫（启动期路径），
+   已用 `--static`（PASS=86）+ 双端 `ROLE/PUMP/CLIP 应用 … rc=0` 快速验证代替。
+6. `clip.log` 已 **55MB 且无轮转**（`watchdog.log` 有轮转，代理没有）；本次恢复用 `>` 重定向把它截断、
+   旧日志已丢失（关键行见 §78.1）。建议给代理加 2MB 轮转。
+7. **线缆帧写持续偏慢（新发现，与 §23 的预期不符）**：`cable.log`（用 `File.AppendAllText`，所以没被截断）
+   显示 **10.5 小时内 6174 条 `SLOWOP frame-write`（约每 6s 一条，单次 64KB 帧写 300~500ms）**，且
+   10-16/11-18 两次崩溃前最后的 native 操作都是一次慢帧写。§23 的预期是"新 Windows 泵下 `SLOWOP` 应为空"
+   —— 现场显然不成立，值得下一轮查（大帧 keepalive 频率？设备会话老化？对端消费慢？）。未处理。
+
+### 78.5 本轮副作用 / 回滚
+
+* **Windows**：剪贴板代理重启 2 次（10:59 手动救、11:19 部署 nativepump-24）；拉起看门狗 1 个（pid=72892）。
+  回滚：`Get-CimInstance Win32_Process | ? { $_.CommandLine -like '*clip-watchdog*' } | % { Stop-Process -Id $_.ProcessId -Force }`；
+  `git checkout -- windows/otiagent.ps1 && ./deploy.sh --restart`（**不推荐**：单实例守卫的假失败会回来）。
+* **麒麟**：**未改任何代码、未重启 otikm**（`pgrep -x otikm` 全程 =1，pid 4582）。
+* **文档**：本条、`RUNBOOK §19.2/§24`、`AGENTS §9`、`HANDOFF` 顶部。
+* **门禁**：`gate.sh --static` = PASS 86 / FAIL 0；`gate.sh --stamp` 已更新源码指纹。
+
+### 78.6 一句话教训
+
+**"零软件"承诺只覆盖了转发载体（HID），没覆盖回程判据的输入源（对端 CURSOR 遥测）——
+所以对端代理死掉时，键鼠能过去、回不来。** 这与 `AGENTS §9` 那条"健康判据不能挂在与本能力无关的通道上"
+是同一个错误的第二次发作；修法必须是"能力通道失效检测（死手开关）"，不是继续调阈值。
+
+## 79 第 64 轮：现场「鼠标移动不到 Windows」= `otikm` 进程被信号杀掉（不是 Windows 剪贴板代理，2026-11-20）
+
+### 79.1 现场与定层（用户第一反应猜错了方向，值得记）
+
+用户报障：**「鼠标移动不到windows，是不是需要重启windows剪切板？」**。拓扑 B（键鼠插麒麟）。
+
+* **Windows 侧完全正常**：剪贴板代理 `nativepump-24` 自 11-18 11:18 起一直在跑（pid 69108），
+  看门狗在跑，`clip.log` 仍在写；近 2 小时**没有** Application Error 1000。
+* **麒麟侧 `pgrep -x otikm` = 0** —— 没有转发者，所以鼠标推不过去。这是 `RUNBOOK §19.2`
+  那条"鼠标在麒麟能动、但推不到 Windows"的第①病因，和剪贴板无关（KM 走 HID 直发，零软件；
+  剪贴板才走协议管道 + Windows 代理）。
+* 线缆与设备都在位：`lsusb` 有 `0ea0:2213`、`/dev/sg0-2`、G304/SIGMACHIP 的 by-id 都在。
+
+### 79.2 它是怎么没的：被信号杀，不是崩溃（证据）
+
+| 检查 | 结果 | 含义 |
+|---|---|---|
+| `/tmp/otikm.log` 末尾 | `16:54:20` 是一次**正常回程**的完整收尾（`已释放…` / `→ 回程令牌 F24 已发（消息泵线程，rc=0）`），之后无任何行 | 不是"发大文件 DONE 帧时 SIGABRT"那种（`§77`），也不是干净退出（干净退出会打退出统计行） |
+| `coredumpctl list \| grep otikm` | 只有 **11-10 那次**（SIGABRT）；今天无新 core | 不是崩溃类信号（SIGSEGV/ABRT 都会留 core，说明 core 机制是好的） |
+| `journalctl`（今天，含 OOM/kill/usb） | 无 `oom`/`killed process`，无 USB 断开 | 不是 OOM、不是设备掉线 |
+| 进程 | 消失（`pgrep`=0），无日志 | **被信号杀掉**（SIGTERM/SIGKILL/SIGHUP 的默认动作都不留 core、不打印） |
+
+最可能的推断（**未证实**）：这个实例于 11-19 19:46 左右启动、跑了约 21 小时后在 16:54 消失，
+**疑似当初不是用文档里的 `setsid -f nohup` 起的**（在某个终端/SSH 会话里直接起），会话结束时被 SIGHUP 带走。
+今天 16:54 前后这台机器上有另一个 DSH/IDE 会话在跑命令（journal 可见 `dsh-subprocess-*.scope`），
+但那些命令都是 grep/sed/find，**没有任何 `pkill otikm`** —— 所以不是"agent 误杀"。
+
+### 79.3 恢复（就是 §4.1 的标准姿势，验证通过）
+
+```bash
+ssh kylin@<IP> 'cd ~/otilink && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority \
+  setsid -f nohup ./run-kylin.sh >/tmp/rk.log 2>&1 </dev/null'
+```
+
+启动日志（已在现网核实）：`抓取设备(本机键鼠): …Logitech_USB_Receiver-if02-event-mouse … SIGMACHIP…`、
+`传输就绪: cable:/dev/sg2(auto,已应答)`、`HID 直发模式：键盘 layout=0，鼠标 layout=0`；
+`pgrep -x otikm | wc -l` = **1**，`PPID=1`、`SID=自身`（= 真正脱离，不会再被会话带走）。
+用户复测："能过去了，正常"。
+
+### 79.4 教训（同一个欠账第二次咬人）
+
+* **"回不来"和"过不去"要分开查**：回不来先看对端遥测（`§78`）；**过不去先 `pgrep -x otikm`**。
+  用户第一反应"要不要重启 Windows 剪贴板"是合理直觉，但两者载体不同（KM=HID 直发，剪贴板=协议管道）。
+* **otikm 仍然没有进程监管**（`HANDOFF` 自第 62 轮就记了这条欠账）：崩了/被杀了只能人工重启。
+  本次是**第二次**（11-10 崩、11-20 被信号杀）。建议加一个受控 supervisor（见 §79.5）。
+* 启动**必须**走 `setsid -f nohup`（否则随会话/终端走）；`pgrep -x otikm | wc -l` 必须 =1（L17）。
+
+### 79.5 建议的 supervisor（未实施，待用户确认）
+
+需求：**自动拉起**，但不能和急救 `pkill -9 -x otikm` 打架（那会把"用户主动停掉"也当成"崩了"再拉起来）。
+最小方案：systemd user unit `otilink-km.service`（`Restart=on-failure`、`RestartSec=3`、`ExecStart=run-kylin.sh`）
++ **停止闸门文件**（如 `$XDG_RUNTIME_DIR/otilink-disabled`）：`Restart=` 前置检查见闸门就 `exit 0`，
+RAM 里放一个 `/usr/local/bin/otikm-stop`（`touch 闸门 && pkill -x otikm`）供急救用。
+验收：`systemctl --user stop` 后不复活；`kill -9 $(pgrep -x otikm)` 后 3~5 秒内自动回来且 `pgrep|wc -l`=1；
+再跑 `gate.sh --hw-kmb`（会短暂停/恢复 otikm，需与 supervisor 协作，可能要把闸门文件也纳入回归）。
+
+---
+
+## 80 第 65 轮：2026-11-26 现场「麒麟键盘打不出字」= X 修饰键状态残留（不是键盘坏、也不是 otikm 独占）
+
+**报障**（用户原话，08:49）：`kylin键盘无法输入`。前一晚 18:23 麒麟已自动锁屏。
+
+### 80.1 定层：每一步排除一个历史真因
+
+| 检查 | 实测结果 | 排除了什么 |
+|---|---|---|
+| `cat /sys/class/tty/tty0/active` | `tty7` | 不是 `§74` 的 SOS 切 VT 死锁 |
+| `/sys/kos_rescue/stats` | `SOS triggered: 0` / `Timeout count: 0` / `IDLE` | 同上；`otilink-sosguard` active |
+| `pgrep -x otikm` | `1`（11-24 15:47 起） | 不是 `§79` 的"进程被信号杀掉" |
+| `EVIOCGRAB(0x40044590)` 探 `event7`/`event5` | `EBUSY(16)` / `EBUSY(16)` | 键盘鼠标**确实**被 otikm 独占（控制权在 Windows） |
+| `pgrep -af ukui-screensaver-dialog` | 已运行 **14h31m**（11-25 18:23:50 起） | 麒麟一直是锁屏态，用户是在锁屏界面打字 |
+| 停 otikm 后抓 `/dev/input/event7` 原始事件 | `EV_KEY code=32(KEY_D) value=1`、`code=18(KEY_E)`、`value=2`（自动重复） | **键盘硬件/内核上报正常** |
+| 锁屏界面点"眼睛"图标 | 图标切换、密码框出现光标 | X 鼠标事件正常、锁屏程序没死 |
+| `xdotool type abc`（不清修饰键） | 密码框**一个字符都没有** | 键进了 X，但没变成文本 |
+| `xdotool keyup ctrl alt shift super` + `xdotool type --clearmodifiers abc` | 密码框立刻出现 **`abc`** | 真因 = **X 认为修饰键还按着** |
+| `XQueryKeymap`（`/tmp/xkeystate.py`）修复后 | `KEYS_DOWN: none` | 状态已干净 |
+
+### 80.2 真因与机制
+
+X server 的修饰键状态残留：某个修饰键（Ctrl/Alt/Shift/Super 之一，未逐一定位）在 X 里
+**只收到按下、没收到抬起**，之后所有字母键都被当成 `Ctrl+X` 之类快捷键 → 密码框不产生字符。
+**CapsLock 灯仍正常**（LED 跟 lock 状态走，与修饰键位无关）——所以"灯亮、字不出"极具误导性。
+
+诱因（**未完全证实，最可能**）：otikm 用 `EVIOCGRAB` 独占键盘期间 X 收不到任何事件；
+若修饰键在独占**前**按下、在独占**期间**抬起，X 永远看不到那次抬起。
+当天 08:48–08:49 日志有一串"交接→立即回程"抖动（一分钟内 4 次 grab/release，`tail -3000` 里 101 次独占/101 次释放），
+正好制造这个窗口。
+
+### 80.3 处置（本轮实际执行）
+
+1. `cp -a /tmp/otikm.log /tmp/otikm.log.incident-20261126-085420` 留证；
+2. `pkill -x otikm` → 独占立即释放（复核 `EVIOCGRAB` = FREE）；
+3. 清 X 修饰键状态：`xdotool keyup ctrl ctrl_l ctrl_r alt alt_l alt_r shift shift_l shift_r super super_l super_r`
+   （`xdotool type --clearmodifiers` 同样有效）；
+4. 用户输密码解锁（09:07 截图：密码框空、光标在内）；
+5. `cd ~/otilink && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority setsid -f nohup ./run-kylin.sh >/tmp/rk.log 2>&1 </dev/null`
+   → `pgrep -x otikm | wc -l` = 1，`角色引导(auto): 主控端 master`，LOCAL 态，键盘/鼠标 `FREE`。
+
+### 80.4 可复用探针：`/tmp/xkeystate.py`（ctypes 调 libX11，不需要 libx11-dev）
+
+```python
+import ctypes
+x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
+d = x.XOpenDisplay(None); buf = ctypes.create_string_buffer(32)
+x.XQueryKeymap(ctypes.c_void_p(d), buf)
+down = [c for c in range(256) if buf.raw[c//8] & (1 << (c % 8))]
+print("KEYS_DOWN:", down or "none")
+```
+
+判据：**X 说按着的键 ≠ 内核说按着的键**（`EVIOCGKEY`）就是残留。快速修：`xdotool keyup ctrl alt shift super`。
+
+### 80.5 欠账（本轮只做了止血，没有改代码）
+
+* **Linux 侧没有"卡键自愈"**：`RUNBOOK §15.2` 那条 down+up 循环只做在 Windows 的 `otiagent2` 上；
+  HID 直发模式的 `otilink_hid_release_all()` 是给**对端**松手的，管不到**本机 X** 的残留状态。
+  建议：otikm 在 `apply_grab(0)`（交还本机前）补一次"本机修饰键 key-up"（经 uinput 虚拟键盘，
+  或 dlopen `libXtst` 用 `XTestFakeKeyEvent`），并用 `xkeystate.py` 做回归断言。
+* **锁屏 + 已在 remote 的会话不会被拉回**：`§73.8` 的 `screen_locked` 守卫只处理"锁屏时**新发起**交接"，
+  已经 remote 的会话保持独占 → 锁屏密码框收不到键，只能人工 `pkill`。建议锁屏时强制 `apply_grab(0)`
+  （安全上也更合理：锁屏期间按键本就不该发给对端）。
+* 本轮**未验证**：诱因是否真是"独占期间丢抬起"（未复现出可重复的抓/放序列）。用户跨屏往返后的复测待补。
+
+---
+
+## 81 第 66 轮：2026-11-30 同类复发「麒麟键盘无法输入」= X 残留 `Super_L`；本轮把它做成看护（根治）
+
+**报障**（14:37）：「这个问题又出现了」。距离 `§80`（11-26）**4 天**，症状一字不差。
+
+### 81.1 这次直接命中（不用再排除一遍）
+
+| 检查 | 实测 |
+|---|---|
+| `tty0/active` / `kos_rescue` | `tty7`；`SOS triggered: 3 / Timeout 0 / IDLE` —— **和 11-26 结束时完全一样，今天没有新的 SOS**（见 81.3） |
+| `pgrep -x otikm` | 1 |
+| `ukui-screensaver-dialog --lock` | 在（又是在锁屏界面打字） |
+| `EVIOCGRAB(event7/event5)` | `EBUSY` / `EBUSY`（控制权在 Windows） |
+| `keymod-guard.py --dump`（**新探针**） | `KEYS_DOWN` 里 **`133(Super_L)`**：X 说按着、**内核 `EVIOCGKEY` 说没按** |
+
+处置同 `§80.3`：`pkill -x otikm` → `xdotool keyup super` → `KEYS_DOWN: none` → 用户解锁。
+
+### 81.2 根治：`keymod-guard.py`（X ↔ 内核差分对账）
+
+* **判据是差分，不是绝对状态**：对左右 Ctrl/Shift/Alt/Super，取 X `XQueryKeymap` 与每把键盘的
+  内核 `EVIOCGKEY(96B)`；**X 说按着、所有键盘都说没按**，连续 3 次采样（≈0.9s）→ 判定残留。
+  内核也按着 = 用户真按着，**不动**。
+* **松开手段**：`XTestFakeKeyEvent`（`libXtst`，ctypes），不依赖 xdotool、不碰 otikm。
+* **只处理修饰键**：它们是"一个字都打不出"的元凶；普通字符键误判成本更高（按下瞬间的时序差）。
+* **启动**：`run-kylin.sh` 在 `exec ./otikm` 之前拉起（`setsid -f nohup`，脚本内 `flock` 保证单实例）；
+  `--dump` 是探针，`--once` 是急救（只对账一轮）。日志 `/tmp/otilink-keymod-guard.log`。
+* **回归**：`keymodreg.sh`（XTest 注入"只按下不抬起"的 `Super_L` → 断言 ≤6s 松开 + 日志证据），
+  注册为 `gate.sh --hw-keymod`，并在 `AGENTS.md §5/§6` 登记。
+
+实测证据（2026-11-30 14:41/14:42，麒麟现网）：
+
+```
+$ keymod-guard.py --selftest-inject Super_L
+$ keymod-guard.py --dump
+  Super_L  X=1 内核=0   ← 残留（X 说按着、内核说没按）
+STUCK: Super_L
+$ keymod-guard.py --once
+2026-11-30 14:41:59 已松开残留修饰键 Super_L（X keycode 133）
+$ keymod-guard.py --dump
+STUCK: none
+# daemon 模式（threshold=3）同样 1s 出头自动松开：
+2026-11-30 14:42:14 已松开残留修饰键 Super_L（X keycode 133；X 说按着、内核说没按）
+```
+
+前提验证：**别人（otikm）持有 `EVIOCGRAB` 时，`EVIOCGKEY` 仍可读**（另开 fd 即可），
+所以看护在"键盘被独占"期间也能工作 —— 这是它比"在 otikm 里补 key-up"更稳的原因。
+
+### 81.3 为什么不再怀疑 SOS（修正 §80.2 的方向）
+
+11-26 的 `SOS triggered` 已经是 3，11-30 现场**仍是 3**（sosguard 日志最后三行还是 11-26 10:18/11:45/11:46）。
+所以今天的 `Super_L` 残留**没有**伴随一次 SOS 触发 → 触发源就是 `§80.2` 那条：
+**EVIOCGRAB 期间丢按键抬起**，与内核 SOS handler 无关。
+
+### 81.4 仍然欠账（看护只治"打不了字"，不治"键盘被抢"）
+
+* **锁屏 + 已在 remote 的会话不会释放独占**（`§73.8` 只处理"锁屏时新发起交接"）。两次现场都是这个组合：
+  昨天 18:23 锁屏时控制权在 Windows → 键盘一直被攥着 → 早上输密码进不去。
+  看护能保证"即使被独占，X 的修饰键状态也是对的"，但**键盘本身仍收不到字符**。
+  建议：`screen_locked` 为真且 `!have_control` 时强制 `apply_grab(0)`（锁屏期间按键本就不该发给对端），
+  解锁后再按撞边恢复。**未实施**。
+* 具体是哪一次 grab/抬起丢失**没有复现到事件级**（不可控）。看护是"绕开"而不是"消除"。
+
+---
+
+## 82 第 67 轮：2026-11-30 15:48「鼠标移动不到 Windows」= otikm 被 Xlib `BadWindow` 默认 handler `exit(1)`
+
+**报障**（15:52）：「鼠标移动不到 windows」。拓扑 B（键鼠在麒麟），上一轮（`§81`）刚恢复过键鼠。
+
+### 82.1 定层：不是设备、不是角色、是**进程没了**
+
+| 检查 | 实测 |
+|---|---|
+| `pgrep -x otikm` | **0** —— 没有转发者（`RUNBOOK §19.2` 该症状的第①病因） |
+| `/tmp/otikm.log` 末尾 | 停在一次**正常回程**的完整收尾（`→ 回程令牌 F24 已发（消息泵线程，rc=0）`），之后无任何行 |
+| `coredumpctl list \| grep otikm` | 只有 **11-10 那次**；今天**没有** core → 不是 SIGSEGV/SIGABRT |
+| `journalctl`（15:00+） | 只有 15:24 earlyoom 杀了 chrome，**没有** OOM/信号送到 otikm |
+| **`/tmp/rk.log`（run-kylin.sh 的 stdout/stderr）** | 决定性的三行：`X Error of failed request:  BadWindow (invalid Window parameter)` / `Major opcode … 20 (X_GetProperty)` / `Serial number … 72009` |
+
+`X Error` 之后进程直接消失、没有 core、日志没有收尾行 —— 这是 **Xlib 默认错误处理器 `exit(1)`** 的特征。
+
+### 82.2 真因
+
+`otikm` 的锁屏看护每 500ms 做一次「`XGetInputFocus` → 向上找顶层 → `XGetClassHint` 读 WM_CLASS」。
+`XGetClassHint` 内部是 `XGetWindowProperty`：若焦点窗口在两次请求之间被销毁（切窗口/关窗/锁屏对话框退出），
+服务端回 `BadWindow`；**Xlib 的默认 handler 打印后 `exit(1)`**，整个键鼠转发停摆。
+
+同类隐患：`otix11.c` 里所有 X 请求（光标查询、warp）都在这条默认 handler 下，一次窗口竞态就能杀掉进程。
+
+### 82.3 修法（已部署）
+
+* `otix11.c` 在 `XOpenDisplay` 之后立刻 `XSetErrorHandler(x_ignore_error)`（`dlsym` 取 `XSetErrorHandler`，
+  不进编译期依赖）：**忽略错误、不打印、不退出**；取不到 WM_CLASS 就按"不是锁屏窗"（rc=0）处理。
+* 新增**确定性**探针：`otix11_selftest_badwindow()` + `x11probe`，对**不存在的窗口**取 WM_CLASS。
+  修复前必被 Xlib 杀掉；修复后必须打印 `OK:` 并返回 0。
+* 新增回归 `xerrreg.sh`（`gate.sh --hw-xerr`）：`x11probe` + 500 次「建窗→抢焦点→销毁」churn
+  （`xchurn.py`）+ 断言 `otikm` 仍 1 实例、`rk.log` 无新增 `X Error`。
+
+实测：
+
+```
+$ DISPLAY=:0 ./x11probe
+OK: 对不存在的窗口取 WM_CLASS 后进程仍存活（X 错误已被忽略）      # rc=0
+$ ./xchurn.py 500
+churned 500
+$ pgrep -x otikm | wc -l
+1
+$ grep -ac "X Error" /tmp/rk.log
+0
+```
+
+`gate.sh --hw-xerr` → **PASS=7 FAIL=0**。
+
+### 82.4 与 `§79` 的关系（旧结论标注）
+
+`§79`（11-20）把同类"otikm 静默消失"归因为**被信号杀**（未证实）。今天这条**至少是另一条真因**，
+而且**有日志证据**（`rk.log` 的 X Error）。`§79` 那次没有保留 `rk.log`，**无法回溯**，不推翻但也不再用它解释今天。
+教训：**`run-kylin.sh` 的 stdout/stderr 必须留档**（`/tmp/rk.log`）——今天就是靠它一眼定位。
+
+### 82.5 未验证 / 待办
+
+* 具体是哪个窗口被销毁（锁屏对话框退出？DBeaver 窗口切换？）**没抓到**（churn 是通用复现，不是现场回放）。
+* 其他 X 错误（`BadDrawable`/`BadMatch`）现在同样被忽略——会不会掩盖真 bug？**待观察**；
+  真出问题应查 `XGetClassHint` 的返回值而不是靠进程退出。
+
+---
+
+## 83 工程规范整改：自动执行、门禁自测、豁免期限与文档收敛（2026-12-28）
+
+**这不是新的设备事故，是对规范的整改**（依据：`re/` 六环评估发现无 CI、无钩子、门禁自测缺失、
+`--full` 与文档不符、known-issues 无期限、文档重复与 README 过时）。
+
+### 83.1 改动
+
+* **CI**：新增 `.github/workflows/gate.yml`，push / PR 自动跑 `--static --local`（xvfb 下），
+  上传 `/tmp/otilink-gate.json`；真机档不进 CI。
+* **本地钩子**：`tools/hooks/pre-push` + `tools/install-hooks.sh`，推送前自动跑 `--static`；
+  `GATE_SKIP_HOOK=1` 显式跳过。已在本工作树安装。
+* **门禁自测**：`tools/test-gate.sh` 在临时副本里故意破坏 5 类不变量（.ps1 BOM、未注册脚本、
+  known-issues 过期、AGENTS 路径缺失、BINS 漏出 .gitignore），确认 `doccheck.sh` 返回非零。
+* **doccheck 增强**：脚本注册从写死名单改为 `otilink/*.sh` 自动发现 + 显式 `HELPER_SH` 白名单；
+  新增全部 `*.py` 语法检查、`Makefile BINS` 必须被 `.gitignore` 覆盖、known-issues
+  `owner/expires/NOTES 证据/slug 在 gate.sh` 校验（过期 FAIL）。
+* **known-issues**：格式增加 `owner=` 与 `expires=YYYY-MM-DD`；`tcptest` 补
+  `owner=maintainer; expires=2027-02-28`；`.gitignore` 补 `otilink/x11probe`。
+* **语义修正**：`--hw-all` = 拓扑 A 核心三档（`hw-clip + hw-km + hw-xfer`），
+  `--full` = `local + hw-all`，**不是**所有真机档；拓扑 B 走 `--local --hw-kmb --hw-kbdexcl`。
+  `gate.sh` 头注释、`AGENTS.md` §4.3/§5、`portable/README.md` 同步。
+* **文档收敛**：`AGENTS.md` 新增文档归属表；§8 删去与 `RUNBOOK §19` 重复的决策树；
+  §9 去重；§10 压缩为指向 L1–L17；§11 增加每 10 轮/发布前规则复审。
+  `otilink/README.md` 重写为当前概览（移除旧热键/旧功能描述）。
+
+### 83.2 验证
+
+* `tools/gate.sh --static` → **PASS=118 FAIL=0**（原 90 项 + 新增检查）
+* `tools/test-gate.sh` → **PASS=5 FAIL=0**（5 个负向用例全部被拦）
+* `tools/gate.sh --local` → **PASS=9 FAIL=0 KNOWN=1**（`tcptest` 仍为老账，未借整改修它）
+* 未运行：所有 `--hw-*`、`--deploy-kylin`、`--portable`（无真机/未构建绿色包）；CI 首次运行在推送后确认。
+
+### 83.3 复审提醒
+
+`known-issues.txt` 的 `tcptest` 在 **2027-02-28** 到期；到期 doccheck 会 FAIL，届时必须修掉或重新确认。

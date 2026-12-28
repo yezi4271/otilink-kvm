@@ -1,170 +1,70 @@
-# OTiLink —— 对拷线键鼠共享（Linux 主控端 ↔ Windows 被控端）
+# OTiLink —— 对拷线键鼠共享（麒麟 ⇄ Windows）
 
-把一根 **OTi/瀚邦 USB2.0 对拷线**（`0ea0:2213`，"Virtual Link"）变成一台真正的 KVM：
-一套键鼠、一份剪贴板，在两台机器之间无缝切换 —— **不需要网络，不需要在 Windows 上装驱动**。
+把一根 **OTi/瀚邦 USB2.0 对拷线**（`0ea0:2213`）变成真 KVM：一套键鼠、一份剪贴板在两台机器间切换，并支持双向大文件传输。**不需要网络**；按拓扑运行，被驱动侧无需安装键鼠代理。
 
-> 逆向过程与协议细节见 `../NOTES.md` / `../PROTOCOL.md`；运维速查见 `../RUNBOOK.md`。
+> 本文件只做当前概览。规则与门禁看 [`../AGENTS.md`](../AGENTS.md)，当前状态与欠账看 [`../HANDOFF.md`](../HANDOFF.md)，排障看 [`../RUNBOOK.md`](../RUNBOOK.md)（先看 §19），事故与证据看 [`../NOTES.md`](../NOTES.md)，线缆协议看 [`../PROTOCOL.md`](../PROTOCOL.md)。
 
----
+## 当前能力
 
-## 它有什么
+- 键鼠共享，支持两种拓扑（见下表）；任何时刻只有一个主控（L17）。
+- 剪贴板双向：文本 / 图片 / 文件；短内容与突发传输有已知边界，见 `HANDOFF.md` 与 `NOTES.md`。
+- 大文件分片传输（目标 ≤500MB），双向、带校验；实现见 `otixfer.c`。
+- 卡键自愈、SOS 救援守卫、线缆拔插自愈、X 请求错误不杀进程等保护与回归脚本。
+- 免安装绿色包见 [`../portable/`](../portable/README.md)。
 
-| 能力 | 说明 |
-|---|---|
-| **Easy Mouse 撞边切换** | 指针推到屏幕边缘就把控制权交给对端；从对端边缘推回来就收回 |
-| **Ctrl+Alt 热键** | `ctrl+alt+space` 切换 / `ctrl+alt+left` 拉回 / `ctrl+alt+right` 交给对端 / `ctrl+alt+l` 锁定本机 |
-| **热键抑制** | 组合键不会泄漏到对端 —— 不会在对端留下"卡住的 Ctrl/Alt" |
-| **角部防误切** | 指针贴角 40px 内不切换（对标 MWB 的 *Block mouse at screen corners*） |
-| **修饰键防误触** | 可选"必须按住 Shift/Ctrl 才撞边切换"（对标 MWB *Easy Mouse* 选项） |
-| **剪贴板双向同步** | UTF-8 文本，自动分块（实测 140KB 跨块重组一致），带回声抑制 |
-| **鼠标手感可切换** | `native`（走 Windows 自己的指针速度/加速，默认）｜ `absolute`（1:1 跟手，覆盖整个虚拟桌面） |
-| **永远不会被卡住** | 看门狗（对端 3 秒不消费即自动交还）+ 信号处理 + 热键兜底 |
-| **两端开机自启** | 装好之后不用管；Windows 侧有**托盘图标**（状态 / 暂停 / 退出） |
-| **配置文件** | `~/.config/otilink/kvm.conf`，所有策略都在里面，命令行可覆盖 |
+## 拓扑
 
-对标参考：[PowerToys Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)
-（Easy Mouse / 角部防误切 / Ctrl+Alt 热键 / 托盘 / 状态可见性）与
-[Barrier / Input Leap](https://github.com/input-leap/input-leap)（配置驱动 / 热键抑制）。
+| 拓扑 | 键鼠插在哪 | 麒麟侧 | Windows 侧 | 收回控制权 |
+|---|---|---|---|---|
+| **A** | Windows | `otikm --return-on-edge`（被驱动，HID） | `otiagent2.exe --edge right`（主控） | 指针推向 Windows 方向边缘并保持 |
+| **B** | 麒麟 | `otikm --inject --grab`（主控） | 键鼠零软件（剪贴板代理仍运行） | 鼠标推回入口边并继续推（回程手势） |
 
-## 它怎么工作（一句话）
+**收回控制权不使用热键**（用户明确要求，热键会撞 IDE/窗管；L8）；收起/收回只走回程手势或下方急救命令。
+`run-kylin.sh` 会按本机有无键鼠自动判断主控/被驱动角色。
 
-对拷线对外是两块 USB 复合设备；真正传数据的是**厂商私有的 SCSI 命令**。
-逆向结论是它有**两条独立管道**（详见 `../PROTOCOL.md`）：
-
-```
-消息管道  0xD8/0x00/0x03 + IN 16B       ← 16 字节控制消息（buf[0] 是类型）
-帧管道    0xD9/0x28/0x64 + IN 65536B    ← 真正的 64KB 数据帧（读）
-          0xD9/0x2A/0xFF + OUT 65536B   ← 同上（写，需要收到 0x06/0x07 授权后立刻写）
-```
-
-键鼠事件与剪贴板都封进我们自己定义的紧凑协议（`otiproto`：20 字节头 + CRC32 + 载荷）跑在帧管道里。
-**Windows 侧需要运行 `otiagent.ps1`**（一个 PowerShell 脚本，普通权限即可，不需要驱动）。
-
----
-
-## 安装
-
-> **换机器 / 换发行版 / 不想装东西？用免安装绿色包：** `re/portable/`（`./build.sh` 组装 → 拷到 U盘 →
-> `sudo ./otilink.sh` 一次提权即用；Windows 侧 `otilink.cmd` 双击即用）。下面这套是"装一次、以后免提权"的安装路径，
-> 两者并存、互不影响。绿色包已真机验收：麒麟上 clipreg 17/17、xferreg 12/12、hwtest 12/12。
-
-### Linux（主控端，麒麟 / Ubuntu / Debian 系）
+## 快速开始
 
 ```sh
+# Linux（麒麟 / Ubuntu / Debian 系）
 sudo sh install-kylin.sh          # udev 规则 + 用户组 + uinput + 默认配置
 # 注销并重新登录（组变更只在登录时生效）
-./otikm --doctor                  # 自检：应显示"环境就绪"
+./otikm --doctor                  # 自检
 ./run-kylin.sh                    # 启动
+
+# Windows（被控端脚本部署）
+cd ../windows && ./deploy.sh --restart      # 剪贴板代理
+cd ../windows && ./deploy.sh --restart-km   # 键鼠代理（拓扑 A）
 ```
 
-`install-kylin.sh` 会把 udev 规则装到 `/etc/udev/rules.d/`、把当前用户加入 `input,disk` 组、
-加载 `uinput`，并把默认配置写到 `~/.config/otilink/kvm.conf`。
+改代码 / 部署前先按 `../AGENTS.md` §0 跑门禁：`cd ../tools && ./gate.sh --pre`，改完按 §5 矩阵选档并贴报告。
 
-### Windows（被控端）
+### 卡住时的急救
 
-```powershell
-powershell -ExecutionPolicy Bypass -File ..\windows\install-windows.ps1 -Device '\\.\H:'
-```
-
-会复制到 `%USERPROFILE%\otilink\`、在"启动"文件夹放一个隐藏启动器、并立即启动一次。
-之后每次登录自动运行，托盘会出现一个键盘图标。
-
-> `-Device` 是对拷线被控端的卷（插上后通常是 `H:` 或 `F:`，可用 `-Scan` 探测）。
-
-### 卸载
-
-```sh
-sudo sh uninstall-kylin.sh            # Linux
-```
-```powershell
-powershell -ExecutionPolicy Bypass -File ..\windows\uninstall-windows.ps1   # Windows
-```
-
----
-
-## 怎么用
-
-1. 指针推到 Linux 屏幕的**左/右边缘** → 控制权交给 Windows（Linux 指针停在边缘）
-2. 在 Windows 上像本地一样用键鼠；**剪贴板自动双向同步**
-3. `ctrl+alt+left`（或把 Windows 指针推到对侧边缘）→ 控制权收回 Linux
-4. 临时不想被撞边打扰：`ctrl+alt+l` 锁定到本机，再按一次解锁
-
-**万一觉得失控了**（按优先级）：
-
-1. `ctrl+alt+left` / `ctrl+alt+space`
-2. Linux 终端里 `pkill -x otikm`（独占随进程退出立刻释放）
-3. 什么都不做也行 —— 看门狗 3 秒自动交还
-
----
-
-## 配置
-
-`~/.config/otilink/kvm.conf`（模板见 `kvm.conf`）：
-
-```ini
-[general]
-screen = 1920x1080
-edge = 4                     # 触边阈值像素
-edges = left,right           # 允许撞哪些边：left,right,top,bottom | all | none
-switch_modifier =            # 撞边需按住的修饰键（防误触）：空/shift/ctrl/alt/meta
-corner = 40                  # 角部死区像素（防误切）；0=关
-grab = true                  # 驱动侧独占本机键鼠，避免双重输入
-clipboard = true
-idle_release = 3000          # 看门狗毫秒数；0=关（不推荐）
-
-[hotkeys]
-hotkey_toggle    = ctrl+alt+space
-hotkey_to_remote = ctrl+alt+right
-hotkey_to_local  = ctrl+alt+left
-hotkey_lock      = ctrl+alt+l
-```
-
-命令行参数优先于配置文件（`otikm --help` 看全部选项，例如 `--edges none`、`--switch-mod shift`、
-`--hotkey-toggle f12`、`--no-config`）。
-
-### Windows 被控端选项
-
-| 参数 | 说明 |
-|---|---|
-| `-Device '\\.\H:'` | 对拷线被控端的卷（必填） |
-| `-MouseMode native` | **默认**：相对位移，走 Windows 自己的指针速度/加速 |
-| `-MouseMode absolute` | 绝对坐标，1:1 跟手，覆盖整个虚拟桌面（用 `MOUSEEVENTF_VIRTUALDESK`） |
-| `-Inject` / `-Clipboard` | 注入键鼠 / 同步剪贴板（都用就都写上） |
-| `-NoTray` | 关掉托盘图标（无桌面会话时用） |
-
----
-
-## 排障
-
-| 现象 | 处理 |
-|---|---|
-| `--doctor` 报输入设备 / uinput 权限 | 没重登录，或 udev 规则没装 → 重跑 `install-kylin.sh` 并注销重登 |
-| 撞边不切换 | 看配置里的 `edges` / `switch_modifier` / `corner`；或已锁定（`ctrl+alt+l` 解锁） |
-| 指针手感不对 | native 模式下**调 Windows 的指针速度**；或换 `-MouseMode absolute` |
-| 对端无响应、控制权自动回到本机 | 看门狗生效了：检查 Windows 侧 agent 是否在运行（托盘图标） |
-| 想完全停掉 | Linux：`pkill -x otikm`；Windows：托盘右键退出 |
-| 日志 | Linux：`tail -f /tmp/otikm.log`；Windows：前台跑一次 agent 看输出 |
-
----
-
-## 目录内容
-
-| 文件 | 作用 |
-|---|---|
-| `otikm.c` / `otikm_core.c` | 主控端守护进程 / 切换状态机（热键、边缘策略、抑制缓冲） |
-| `otilink.c` / `otitrans.c` | 设备层（SG_IO + 私有命令）/ 传输层（授权门控 + 收发队列） |
-| `otiproto.c` / `otihid.c` | 自有消息协议 / HID 报告构造 |
-| `otiinput.c` / `oticlip.c` | evdev 抓取与 uinput 注入 / 剪贴板后端（wayland/x11/file） |
-| `cabletest.c` / `uisim.c` / `otiprobe.c` | 真机回归测试 / uinput 虚拟键鼠 / 单文件探针 |
-| `99-otilink.rules`, `kvm.conf`, `run-kylin.sh`, `install-*.sh` | 部署件 |
-| `../windows/otiagent.ps1` | Windows 被控端（托盘 + 注入 + 剪贴板 + 断线重连） |
+1. 拓扑 B：把鼠标往**右（朝 Windows）**推回麒麟形成回程手势。
+2. Linux 终端 `pkill -x otikm`（退出即释放占用；**不要用 `pkill -f`**，L11）。
+3. 完全无反应：拔插对拷线重置会话，再重启两端代理。
+4. 指针卡在对端且本机可用：用 `deploy.sh --restart-km` / 按 `RUNBOOK §19` 定层；细节见 `RUNBOOK`。
 
 ## 构建与测试
 
 ```sh
-make            # probe / otikm / cabletest / mocktest / selftest_proto / e2e_test
-make test       # 全量：协议单测 + 状态机 + 仿真设备端到端 + 双实例集成
+# 单测与本地套件（不需要硬件）
+make -j4 all
+./coretest
+cd ../tools && ./gate.sh --static && ./gate.sh --local
 ```
 
-状态机与协议的单测覆盖：组合键热键解析与触发、**修饰键抑制不泄漏**、撞边策略
-（edges / switch_modifier / 角部死区 / 锁定）、剪贴板分块重组、CRC 校验等。
+需要真机的回归脚本（`clipreg.sh` / `hwtest.sh` / `xferreg.sh` / `kmbret.sh` / `kbdexcl.sh` 等）由 `../tools/gate.sh` 的 `--hw-*` 档位调用，清单和适用拓扑见 `../AGENTS.md` §5–§6。
+
+## 目录
+
+| 文件 | 作用 |
+|---|---|
+| `otikm.c` / `otikm_core.c` | 守护进程 / 交接状态机 |
+| `otilink.c` / `otitrans.c` | 设备层（SG_IO）/ 传输层（授权门控与收发） |
+| `otiproto.c` / `otihid.c` | 线缆消息协议 / HID 报告构造 |
+| `otiinput.c` / `oticlip.c` / `otixfer.c` | evdev 抓取与注入 / 剪贴板 / 大文件传输 |
+| `otix11.c` / `keymod-guard.py` | X 访问封装（含错误处理）/ 卡键看护 |
+| `*.sh` | 部署、启动与真机/本机回归脚本（注册规则见 `../AGENTS.md` §6） |
+| `../windows/` | Windows 侧代理、部署与探针 |
+| `../tools/` | 统一门禁 `gate.sh`、静态门禁 `doccheck.sh`、门禁自测 `test-gate.sh`、已知问题表 |

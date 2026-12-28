@@ -1,6 +1,6 @@
 CC      ?= gcc
 CFLAGS  ?= -O2 -Wall -Wextra -std=gnu11
-BINS     = probe selftest_proto e2e_test mocktest otikm cabletest hidprobe uisim sosinject
+BINS     = probe selftest_proto e2e_test mocktest otikm cabletest hidprobe uisim sosinject x11probe
 
 # ---- 版本指纹与构建基线（绿色包发布用；见 re/portable/README.md）------------
 # 发布二进制必须用"声明基线"编译（越老的 glibc 越通用）：
@@ -50,6 +50,10 @@ uisim: uisim.c
 # 必须走 uinput（内核 input 层）：XTEST/xdotool 不经过内核，触发不了 kysos_key。
 sosinject: sosinject.c
 	$(CC) $(CFLAGS) -o $@ sosinject.c
+
+# X 错误健壮性探针（回归用）：对不存在的窗口取 WM_CLASS，进程必须活着（NOTES §82）
+x11probe: x11probe.c otix11.c otix11.h
+	$(CC) $(CFLAGS) -o $@ x11probe.c otix11.c -lpthread -ldl
 
 # HID 方向探针：判定"本机 → 对端"的 HID 通道是否通（"回不来"类故障的第二层定位）
 #   ./hidprobe /dev/sg3 1 10        # 鼠标右移 40px × 10 → 看对端光标动不动

@@ -13,10 +13,12 @@
 #   --hw-clipstall   剪贴板突发下的 HID 卡顿回归（hidduringclip：650KB 下发期间 MAXGAP≤40ms，约 25s）
 #   --hw-freeze      Windows 光标冻结回归（winfreeze：合成 HID 驱动 + 1ms 采样，MAXFREEZE≤50ms，约 25s）
 #   --hw-sos         SOS 救援回归（sosreg：左 Meta+H 必须被 sosguard 取消，不许切 VT/死锁；约 15s）
+#   --hw-keymod      卡键自愈回归（keymodreg：XTest 注入残留 Super_L，看护须 ≤6s 松开；约 10s）
+#   --hw-xerr        X 错误健壮性（xerrreg：对不存在窗口取 WM_CLASS 不许杀进程；500 次焦点 churn；约 15s）
 #   --hw-xfer [N]    大文件真机回归（xferreg，缺省 64MB）
 #   --replug         线缆拔插自愈回归（replugreg，USB unbind/bind 模拟拔插 N 轮，约 40s）
-#   --hw-all         上面三档全跑
-#   --full           local + hw-all（改动跨多条链路的最终验收）
+#   --hw-all         拓扑 A 核心三档（hw-clip + hw-km + hw-xfer），不含拓扑 B 与专项档
+#   --full           local + hw-all（拓扑 A 收尾验收；不是"所有真机档"）
 #   --deploy-kylin   把 otilink 源码同步到麒麟 → 编译 → 打 KySec 标签 → 写标签戳
 #   --portable       免安装绿色包门禁：产物新鲜度/GLIBC 基线/依赖/清单/入口脚本（+可选容器矩阵）
 #   --stamp          更新"源码/BuildTag 指纹戳"（改了 otiagent2.cs 且 bump 过 BuildTag 后跑）
@@ -102,6 +104,8 @@ while [ $# -gt 0 ]; do
         --hw-clipstall) DO+=(hwclipstall) ;;
         --hw-freeze)    DO+=(hwfreeze) ;;
         --hw-sos)       DO+=(hwsos) ;;
+        --hw-keymod)    DO+=(hwkeymod) ;;
+        --hw-xerr)      DO+=(hwxerr) ;;
         --hw-xfer)      DO+=(hwxfer); XFER_BYTES=${2:-67108864}; case "${2:-}" in ''|--*) ;; *) shift ;; esac ;;
         --replug)       DO+=(replug) ;;
         --hw-all)       DO+=(hwclip hwkm hwxfer) ;;
@@ -121,7 +125,7 @@ done
 # 误导性的 FAIL，比如"没人转发"）。仓库不内置这两个值（可公开），见 re/AGENTS.md §0。
 NEEDS_SSH=0
 for step in "${DO[@]}"; do
-    case "$step" in pre|hwclip|hwkm|hwkmb|hwkbdexcl|hwlat|hwclipstall|hwfreeze|hwsos|replug|hwxfer|deploy) NEEDS_SSH=1 ;; esac
+    case "$step" in pre|hwclip|hwkm|hwkmb|hwkbdexcl|hwlat|hwclipstall|hwfreeze|hwsos|hwkeymod|hwxerr|replug|hwxfer|deploy) NEEDS_SSH=1 ;; esac
 done
 if [ "$NEEDS_SSH" -eq 1 ] && { [ -z "${KY:-}" ] || [ -z "${KY_PASS:-}" ]; }; then
     { printf '%s[FATAL]%s 该档位需要连麒麟，但环境变量没设置：\n' "$R" "$N"
@@ -193,6 +197,12 @@ case "$step" in
         run_regression "环境体检" "$RE_DIR/tools/envcheck.sh"
         run_regression "SOS 救援回归" "$OTI_DIR/sosreg.sh" ;;
 
+    hwkeymod)
+        run_regression "卡键自愈回归" "$OTI_DIR/keymodreg.sh" ;;
+
+    hwxerr)
+        run_regression "X 错误健壮性回归" "$OTI_DIR/xerrreg.sh" ;;
+
     replug)
         need_hw_notice
         run_regression "线缆拔插自愈回归" "$OTI_DIR/replugreg.sh" ;;
@@ -209,7 +219,7 @@ case "$step" in
             bad "SSH 不可达 $KY，部署中止"
         else
             FILES=()
-            for f in "$OTI_DIR"/*.c "$OTI_DIR"/*.h "$OTI_DIR"/Makefile "$OTI_DIR"/*.sh "$OTI_DIR"/*.conf "$OTI_DIR"/*.rules; do
+            for f in "$OTI_DIR"/*.c "$OTI_DIR"/*.h "$OTI_DIR"/Makefile "$OTI_DIR"/*.sh "$OTI_DIR"/*.py "$OTI_DIR"/*.conf "$OTI_DIR"/*.rules; do
                 [ -f "$f" ] && FILES+=("$f")
             done
             if scp -q -p -o StrictHostKeyChecking=no "${FILES[@]}" "$KY:~/otilink/" 2>/dev/null; then
