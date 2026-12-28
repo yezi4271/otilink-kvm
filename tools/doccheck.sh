@@ -29,7 +29,7 @@ while IFS= read -r f; do
         bash -n "$f" 2>/dev/null && ok "bash -n $(realpath --relative-to="$RE_DIR" "$f")" \
             || bad "bash -n 失败: $f"
     fi
-done < <(find "$RE_DIR" -name '*.sh' -type f | sort)
+done < <(find "$RE_DIR" \( -path "$RE_DIR/.git" -o -path "$RE_DIR/portable/dist" -o -name '__pycache__' \) -prune -o -name '*.sh' -type f -print | sort)
 if command -v python3 >/dev/null 2>&1; then
     while IFS= read -r f; do
         if python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' "$f" 2>/dev/null; then
@@ -37,7 +37,7 @@ if command -v python3 >/dev/null 2>&1; then
         else
             bad "python 语法失败: $f"
         fi
-    done < <(find "$RE_DIR" -name '*.py' -type f -not -path '*/__pycache__/*' | sort)
+    done < <(find "$RE_DIR" \( -path "$RE_DIR/.git" -o -path "$RE_DIR/portable/dist" -o -name '__pycache__' \) -prune -o -name '*.py' -type f -print | sort)
 else
     warn "没有 python3，跳过 Python 语法检查"
 fi

@@ -5765,9 +5765,11 @@ $ grep -ac "X Error" /tmp/rk.log
 
 ### 83.2 验证
 
-* `tools/gate.sh --static` → **PASS=118 FAIL=0**（原 90 项 + 新增检查）
+* `tools/gate.sh --static` → **PASS=116 FAIL=0**（原 90 项 + 新增检查；排除忽略的 `portable/dist` 生成脚本）
 * `tools/test-gate.sh` → **PASS=5 FAIL=0**（5 个负向用例全部被拦）
 * `tools/gate.sh --local` → **PASS=9 FAIL=0 KNOWN=1**（`tcptest` 仍为老账，未借整改修它）
+* CI 首跑失败原因：`AGENTS.md` 引用了本地存在但未入库的 `re/mac/`（干净 checkout 不存在）；
+  另 doccheck 会扫到被忽略的 `portable/dist`。已改为本地路径不带 `re/` 前缀并排除 `portable/dist`/`.git`。
 * 未运行：所有 `--hw-*`、`--deploy-kylin`、`--portable`（无真机/未构建绿色包）；CI 首次运行在推送后确认。
 
 ### 83.3 复审提醒

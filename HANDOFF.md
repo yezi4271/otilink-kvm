@@ -48,7 +48,7 @@
 > **⚠️ 2026-12-28 规范整改**：新增 CI（`.github/workflows/gate.yml` 跑 `--static --local`）、
 > pre-push 钩子（`re/tools/install-hooks.sh`）、门禁自测（`re/tools/test-gate.sh`）；
 > `doccheck.sh` 增加 Python 语法 / BINS 忽略 / known-issues（owner+expires）校验与脚本自动发现；
-> `--full` 语义修正为拓扑 A 核心档（不等于所有真机档）。本地验证：`--static` 118 PASS / 0 FAIL、
+> `--full` 语义修正为拓扑 A 核心档（不等于所有真机档）。本地验证：`--static` 116 PASS / 0 FAIL、
 > 门禁自测 5/5、`--local` 9 PASS / 0 FAIL / 1 KNOWN（`tcptest`）；真机档未运行。
 > 文档归属：规则=`AGENTS.md`、操作/排障=`RUNBOOK.md`、历史/证据=`NOTES.md`、状态=`HANDOFF.md`；
 > 临时失败只登记在 `re/tools/known-issues.txt`（带 owner/expires）。CI 每次 push/PR 跑 `--static --local`；

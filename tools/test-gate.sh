@@ -17,7 +17,7 @@ bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$*"; }
 make_copy() {                                  # make_copy <name> -> 打印副本 re/ 路径
     local name=$1 root="$WORK/$1"
     mkdir -p "$root/re"
-    ( cd "$RE_DIR" && tar --exclude=.git --exclude=__pycache__ --exclude='*.o' -cf - . ) \
+    ( cd "$RE_DIR" && tar --exclude=.git --exclude=__pycache__ --exclude='*.o' --exclude='portable/dist' -cf - . ) \
         | tar -xf - -C "$root/re"
     printf '%s' "$root/re"
 }

@@ -64,7 +64,7 @@ cd re/windows && ./deploy.sh --restart-km   # 键鼠代理（先杀→编译→�
 | `re/windows/` | **Windows 侧**：`otiagent2.cs`（键鼠代理）、`otiagent.ps1`（剪贴板代理）、部署与排障脚本 | `re/RUNBOOK.md §15` |
 | `re/tools/` | **门禁与验证编排**（本规范配套）：`gate.sh` / `envcheck.sh` / `doccheck.sh` / `test-gate.sh` / `install-hooks.sh` / `lib.sh` / `known-issues.txt` / `template-verify.sh` | `re/AGENTS.md`（本文件） |
 | `re/portable/` | **免安装绿色包**（第 39 轮）：`build.sh`（按声明基线组装）/ `otilink.sh`（Linux 入口）/ `otilink.cmd`+`otilink-win.ps1`（Windows 入口）/ `mac/otilink-mac.sh` / `dist/`（产物） | `re/portable/README.md` |
-| `re/mac/`、`*.py` | 早期逆向工具（Mach-O 反汇编等），**不属于运行路径**。厂商二进制（`mac/MacKMLink.app`、`WinDroid_Linker.apk`）是**逆向输入材料**，**不入库**（本地保留，见 `.gitignore`） | `re/NOTES.md` |
+| `mac/`（本地，不入库）、`*.py` | 早期逆向工具（Mach-O 反汇编等），**不属于运行路径**。厂商二进制（`mac/MacKMLink.app`、`WinDroid_Linker.apk`）是**逆向输入材料**，**不入库**（本地保留，见 `.gitignore`） | `re/NOTES.md` |
 
 **机器与路径**
 
